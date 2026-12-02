@@ -46,7 +46,7 @@ On [supported devices](https://developers.google.com/ml-kit/genai), Gemini Nano 
 The [v1.0 release](https://github.com/diegoderivas/WordLoop/releases/tag/v1.0) contains the source. Build and install an APK with Android Studio. After building debug, you can also install that APK with Android SDK Platform Tools:
 
 ```sh
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/WordLoop-v1.3.3-debug.apk
 ```
 
 An update over an existing installation requires the same signing key. Export a backup before changing signing keys or uninstalling.
@@ -65,6 +65,10 @@ cd WordLoop
 ```
 
 Use `gradlew.bat` on Windows. The last command needs an Android test device. WordLoop uses Kotlin, Jetpack Compose, Material 3, Room and [Java FSRS](https://github.com/open-spaced-repetition/java-fsrs). See the [Gradle catalog](gradle/libs.versions.toml) for versions.
+
+## Project context
+
+[PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) describes the current architecture, data model, review scheduling and development workflow in Spanish.
 
 ## Contribute
 
