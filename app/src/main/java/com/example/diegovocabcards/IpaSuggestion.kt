@@ -54,4 +54,6 @@ internal fun parseSuggestedIpa(answer: String): String? = answer.trim().takeIf {
     broadIpa.matches(it) && it.any { symbol -> symbol.isLetter() && symbol !in "ˈˌː" }
 }
 
-internal suspend fun suggestIpa(context: IpaContext): String? = nanoSenseAnswer(ipaPrompt(context))
+private suspend fun suggestIpa(context: IpaContext): String? = nanoSenseAnswer(ipaPrompt(context))
+
+internal val defaultIpaSuggestion: suspend (IpaContext) -> String? = ::suggestIpa

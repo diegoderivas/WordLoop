@@ -7,10 +7,10 @@ import java.io.*
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 
-/** Version 2 omits shared categories. Version 1 remains readable. Integers and IEEE doubles use DataOutput's big-endian encoding. */
+/** DVC versions 1–4. Integers and IEEE doubles use DataOutput's big-endian encoding. */
 internal object BackupFormat {
     private const val MAGIC = "DiegoVocabCards"
-    private const val VERSION = 3
+    private const val VERSION = 4
     private const val MAX_BYTES = 64 * 1024 * 1024
 
     private fun DataOutputStream.string(value: String) {
@@ -48,6 +48,9 @@ internal object BackupFormat {
                 writeInt(relearningMinutes)
             }
             string(settings.language)
+            writeBoolean(backup.smartReview.dispersion)
+            writeBoolean(backup.smartReview.fuzz)
+            writeBoolean(backup.smartReview.adaptiveSpacing)
             writeInt(backup.entries.size)
             for (entry in backup.entries) {
                 writeLong(entry.entryId)
@@ -104,6 +107,8 @@ internal object BackupFormat {
         return DataInputStream(ByteArrayInputStream(payload)).run {
             val settings = LibrarySettings(theme = string(), automaticSpeech = readBoolean(), voice = string(),
                 review = ReviewSettings(readInt(), readInt(), readInt(), readInt()), language = if (version >= 3) string() else "es")
+            val smart = if (version >= 4) SmartReviewSettings(dispersion = readBoolean(),
+                fuzz = readBoolean(), adaptiveSpacing = readBoolean()) else SmartReviewSettings.NewInstallation
             val entries = rows {
                 val entry = Entry(readLong(), string())
                 if (version == 1) string() // Consume and discard the retired category.
@@ -125,7 +130,7 @@ internal object BackupFormat {
                 ReviewEvent(id, direction, turn, rating, memory)
             }
             require(available() == 0)
-            LibraryBackup(entries, senses, tags, events, settings).also { it.validate() }
+            LibraryBackup(entries, senses, tags, events, settings, smart).also { it.validate() }
         }
     }
 }

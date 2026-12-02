@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.diegovocabcards.review.ReviewSettings
+import com.example.diegovocabcards.review.SmartReviewSettings
 
 internal val LocalStudyCards = compositionLocalOf { emptyList<Card>() }
 internal val LocalAutomaticSpeech = compositionLocalOf { true }
@@ -33,8 +34,7 @@ private enum class Screen(val title: String) {
     Review("Review"), Study("Review"), Manual("Manual practice"), Settings("Settings"), ReviewOptions("Review intervals"), Edit("Edit card")
 }
 
-private val mainTabs = listOf(Screen.Home to R.drawable.nav_home, Screen.Library to R.drawable.nav_library,
-    Screen.Review to R.drawable.nav_review)
+private val mainTabs = listOf(Screen.Home to R.drawable.nav_home, Screen.Library to R.drawable.nav_library)
 
 @Composable
 internal fun VocabCardsApp(
@@ -42,10 +42,12 @@ internal fun VocabCardsApp(
     model: VocabularyModel,
     reviewSettings: ReviewSettings = ReviewSettings(),
     onReviewSettingsChange: (ReviewSettings) -> Unit = {},
-    clock: Clock = Clock.systemUTC(),
+    clock: Clock = Clock.systemDefaultZone(),
     guideGenerator: UsageNoteGenerator = NanoUsageNotes,
     automaticSpeech: Boolean = true,
     backupDefaults: com.example.diegovocabcards.data.LibrarySettings = com.example.diegovocabcards.data.LibrarySettings(),
+    smartReview: SmartReviewSettings = SmartReviewSettings(),
+    onSmartReviewChange: ((SmartReviewSettings) -> SmartReviewSettings) -> Unit = {},
     onVoiceChange: (String) -> Unit = {},
     onAutomaticSpeech: (Boolean) -> Unit = {},
     dictionaryLookup: (suspend (String) -> List<Suggestion>)? = null,
@@ -54,22 +56,27 @@ internal fun VocabCardsApp(
     onModeChange: (Appearance) -> Unit
 ) {
     var screen by rememberSaveable { mutableStateOf(Screen.Home) }
+    LaunchedEffect(screen) { if (screen == Screen.Review) screen = Screen.Home }
     val exitGuard = remember { EditorExitGuard() }
     val home = screen == Screen.Home
     val rows by model.cards.collectAsState(initial = null)
     val scheduleFlow = remember(model) { model.reviews.schedules() }
     val schedules by scheduleFlow.collectAsState(initial = null)
-    val queues = rememberReviewQueues(rows, schedules, clock)
+    val queues = rememberReviewQueues(rows, schedules, clock, model.reviews, smartReview.adaptiveSpacing)
     var direction by rememberSaveable { mutableStateOf<Direction?>(null) }
     var libraryTag by rememberSaveable { mutableStateOf<String?>(null) }
     var manualTag by rememberSaveable { mutableStateOf<String?>(null) }
     var studyOrigin by rememberSaveable { mutableStateOf(Screen.Home) }
     var settingsOrigin by rememberSaveable { mutableStateOf(Screen.Home) }
     val mainScreen = mainTabs.any { it.first == screen }
-    var quickBatch by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var quickLimit by rememberSaveable { mutableStateOf<Int?>(null) }
     var studySession by rememberSaveable { mutableIntStateOf(0) }
+    var nextSeed by rememberSaveable { mutableIntStateOf(kotlin.random.Random.nextInt()) }
+    var studySeed by rememberSaveable { mutableIntStateOf(0) }
     fun startStudy(selected: Direction?, quick: Boolean) {
-        quickBatch = if (quick) ArrayList(queues?.getValue(selected)?.quickBatch().orEmpty()) else null
+        studySeed = nextSeed
+        nextSeed = kotlin.random.Random.nextInt()
+        quickLimit = if (quick) queues?.getValue(selected)?.quickBatch(studySeed)?.size else null
         studySession++
         direction = selected
         studyOrigin = screen
@@ -111,7 +118,7 @@ internal fun VocabCardsApp(
         Screen.ReviewOptions -> Screen.Settings
         Screen.Settings -> settingsOrigin
         Screen.Study -> studyOrigin
-        Screen.Manual -> if (manualTag != null) Screen.Library else Screen.Review
+        Screen.Manual -> if (manualTag != null) Screen.Library else Screen.Home
         else -> Screen.Home
     }
     val leave = {
@@ -228,10 +235,13 @@ internal fun VocabCardsApp(
                                 onAdd = { newDraft("", null, Screen.Home, it) },
                                 onSample = { sampleLanguage = it; screen = Screen.Sample })
                         } else {
-                            ReviewDirections(queues, home = true, onStart = ::startStudy)
-                            OutlinedButton(onClick = { add(Screen.Home) }, modifier = Modifier.fillMaxWidth()) {
-                                Text(stringResource(R.string.ui_add_card))
+                            ReviewDirections(queues, seed = nextSeed, onStart = ::startStudy)
+                            if (cards?.isNotEmpty() == true) {
+                                TextButton(onClick = { manualTag = null; screen = Screen.Manual }) {
+                                    Text(stringResource(R.string.ui_manual_practice))
+                                }
                             }
+                            AddCardButton(onClick = { add(Screen.Home) }, modifier = Modifier.fillMaxWidth())
                             if (cards?.isNotEmpty() == true) StudyActivity(model.reviews, clock)
                         }
                     }
@@ -255,16 +265,7 @@ internal fun VocabCardsApp(
                             newDraft(it.english, it.tags, Screen.Library)
                         }
                     }
-                    Screen.Review -> {
-                        ReviewDirections(queues, home = false, onStart = ::startStudy)
-                        if (cards.orEmpty().isEmpty()) {
-                            TextButton(onClick = { add(Screen.Review) }) { Text(stringResource(R.string.ui_add_card)) }
-                        } else {
-                            TextButton(onClick = { manualTag = null; screen = Screen.Manual }) {
-                                Text(stringResource(R.string.ui_manual_practice))
-                            }
-                        }
-                    }
+                    Screen.Review -> Unit // Restore old saved navigation states through Home.
                     Screen.Sample -> SampleReview(sampleLanguage)
                     Screen.Manual -> sessionState.SaveableStateProvider(Screen.Manual.name) {
                         val selectedCards = cards.orEmpty().filter { card ->
@@ -279,8 +280,8 @@ internal fun VocabCardsApp(
                             sessionState.SaveableStateProvider(Screen.Study.name) {
                                 key(studySession) {
                                     ScheduledReview(queue, loadedSchedules, model.reviews, clock, reviewSettings, studyTools,
-                                        quickBatch = quickBatch, onDelete = model::deleteSense,
-                                        onContinue = { quickBatch = null }
+                                        quickLimit = quickLimit, seed = studySeed, smart = smartReview, onDelete = model::deleteSense,
+                                        onContinue = { quickLimit = null }
                                     ) {
                                         sessionState.removeState(Screen.Study.name)
                                         screen = Screen.Home
@@ -307,6 +308,7 @@ internal fun VocabCardsApp(
                         VoiceOptions(backupDefaults.voice, onVoiceChange)
                         }
                         OutlinedButton(onClick = { screen = Screen.ReviewOptions }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.ui_review_intervals)) }
+                        Section { SmartSchedulingOptions(smartReview, onSmartReviewChange) }
                         Section { BackupOptions(model.backup, backupDefaults) }
                     }
                     Screen.ReviewOptions -> ReviewOptions(reviewSettings) {

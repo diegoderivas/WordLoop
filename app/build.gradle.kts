@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.diegovocabcards"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 5
+        versionName = "1.3.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -36,6 +36,17 @@ android {
     sourceSets["androidTest"].assets.srcDir("schemas")
     buildFeatures {
         compose = true
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val buildType = requireNotNull(variant.buildType)
+        variant.outputs.forEach { output ->
+            output.outputFileName.set(output.versionName.map { version ->
+                "WordLoop-v${version}-$buildType.apk"
+            })
+        }
     }
 }
 

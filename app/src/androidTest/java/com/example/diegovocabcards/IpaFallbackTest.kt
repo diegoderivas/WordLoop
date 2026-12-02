@@ -54,11 +54,9 @@ class IpaFallbackTest {
                 }
             }
             waitFor("/get ˈfaɪəd/")
-            tap("Card details")
             tap("Sources and licences")
             compose.onNodeWithText("Suggested by Gemini").assertExists()
             tap("Close")
-            tap("Done")
             compose.onNodeWithText("Spanish translation").performScrollTo().performTextInput("ser despedido")
             compose.onNodeWithText("/get ˈfaɪəd/").performScrollTo()
             captureEmulator("ipa-gemini-editor-claro.png")
@@ -78,7 +76,8 @@ class IpaFallbackTest {
             val reopened = VocabularyModel(app, db)
             compose.runOnIdle { reviewModel = reopened; showing = true }
             waitFor("Start review")
-            tap("Start review")
+            tap("Advanced options")
+            compose.tapControl("Spanish → English")
             waitFor("Show answer")
             compose.onNodeWithText("/get ˈfaɪəd/").assertDoesNotExist()
             tap("Show answer")
@@ -140,9 +139,13 @@ class IpaFallbackTest {
                     answer.await()
                 })
             }
+            tap("Add IPA")
+            tap("Compare Pronunciations")
+            waitFor("Generate with Gemini Nano")
+            assertFalse(started.isCompleted)
+            tap("Generate with Gemini Nano")
             compose.waitUntil(5000) { started.isCompleted }
             assertEquals(original.definition, runBlocking { started.await() }.definition)
-            tap("Add IPA")
             ipa.performScrollTo().performTextInput("/teɪk ɒf/")
             ipa.performTextClearance()
             answer.complete("/teɪk ˈɒf/")
@@ -154,6 +157,74 @@ class IpaFallbackTest {
             assertEquals("", saved.ipa)
             assertEquals(MANUAL_IPA, saved.ipaSource)
         } finally { answer.cancel() }
+    }
+
+    @Test fun comparesSourcesAndRegeneratesWithoutReplacingTheSelectedIpa() = withDb { db ->
+        val term = "record"
+        val noun = Suggestion("A written account.", "noun", "Wiktionary",
+            pronunciation = DictionaryPronunciation("UK /ˈrekɔːd/ · US /ˈrekərd/", "Wiktionary"))
+        val verb = Suggestion("To keep an account.", "verb", "Wiktionary",
+            pronunciation = DictionaryPronunciation("UK /rɪˈkɔːd/", "Wiktionary"))
+        val before = runBlocking {
+            db.vocabulary().save("record", term, "registro", "", "", definition = noun.definition,
+                senseCategories = noun.category, ipa = "/ˈrɛkɔːd/", ipaSource = MANUAL_IPA)
+            db.reviews().rate("record", com.example.diegovocabcards.review.Direction.EN_ES, 0,
+                io.github.openspacedrepetition.Rating.GOOD, System.currentTimeMillis())
+            db.vocabulary().cards().first().single()
+        }
+        val history = runBlocking { db.backup().events() }
+        val model = VocabularyModel(app, db)
+        var lookups = 0
+        var generations = 0
+        val alternative = noun.copy(pronunciation = DictionaryPronunciation("US /ˈrɛkɚd/", "Free Dictionary API"))
+        compose.setContent {
+            CardEditor(before, term, emptyList(), emptyList(), model,
+                lookup = { if (++lookups == 1) listOf(noun, verb) else listOf(noun, verb, alternative) },
+                ipaSuggestion = { context ->
+                    assertEquals(noun.definition, context.definition)
+                    assertEquals("noun", context.category)
+                    when (++generations) { 1 -> null; 2 -> "/ˈrekɔːd/"; else -> "/ˈrɛkɔːd/" }
+                }) {}
+        }
+        tap("Compare Pronunciations")
+        waitFor("/ˈrekɔːd/ · UK")
+        compose.onNodeWithText("/rɪˈkɔːd/ · UK").assertDoesNotExist()
+        tap("Generate with Gemini Nano")
+        waitFor("Retry")
+        tap("Retry")
+        waitFor("/ˈrekɔːd/ · British English")
+        tap("Generate again")
+        waitFor("/ˈrɛkɔːd/ · British English")
+        compose.onNodeWithText("/ˈrɛkɔːd/ · Manual").assertExists()
+        tap("Check dictionaries again")
+        waitFor("/ˈrɛkɚd/ · US")
+        compose.onNodeWithText("Free Dictionary API").performScrollTo()
+        captureEmulator("compare-pronunciations-editor-light.png")
+        tap("/ˈrɛkɚd/ · US")
+        compose.onNodeWithText("/ˈrɛkɚd/ · Free Dictionary API").assertExists()
+        tap("Save changes")
+        compose.waitUntil(5000) { model.saved != null }
+        assertEquals(before.copy(ipa = "/ˈrɛkɚd/", ipaSource = "Free Dictionary API"),
+            runBlocking { db.vocabulary().cards().first().single() })
+        assertEquals(history, runBlocking { db.backup().events() })
+        assertEquals(3, generations)
+        assertEquals(2, lookups)
+    }
+
+    @Test fun newCardCanCompareAndSaveWithoutDictionaryOrNano() = withDb { db ->
+        val model = VocabularyModel(app, db)
+        compose.setContent { Editor(model, "walk", emptyList(), suggest = { null }) }
+        tap("Compare Pronunciations")
+        waitFor("No dictionary pronunciation available for this meaning.")
+        waitFor("Generate with Gemini Nano")
+        tap("Generate with Gemini Nano")
+        waitFor("Retry")
+        tap("Add IPA")
+        ipa.performScrollTo().performTextInput("/wɔːk/")
+        compose.onNodeWithText("Spanish translation").performScrollTo().performTextInput("caminar")
+        tap("Save card")
+        compose.waitUntil(5000) { model.saved != null }
+        assertEquals("/wɔːk/", runBlocking { db.vocabulary().cards().first().single().ipa })
     }
 
     @Composable

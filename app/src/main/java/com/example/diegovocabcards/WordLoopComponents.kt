@@ -8,7 +8,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import com.example.diegovocabcards.data.Card
@@ -32,11 +31,10 @@ internal fun SummaryRow(label: String, count: Int) {
 }
 
 @Composable
-internal fun detailSummary(example: String, synonyms: String): String {
-    val examples = example.lines().count { it.isNotBlank() }
-    val words = synonyms.split(',').count { it.isNotBlank() }
-    return listOf(pluralStringResource(R.plurals.examples, examples, examples),
-        pluralStringResource(R.plurals.synonyms, words, words)).joinToString(" · ")
+internal fun AddCardButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    OutlinedButton(onClick = onClick, modifier = modifier) {
+        Text(stringResource(R.string.ui_add_card))
+    }
 }
 
 @Composable

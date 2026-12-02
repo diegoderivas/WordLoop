@@ -39,25 +39,27 @@ class ScheduledReviewTest {
             val model = VocabularyModel(app, db)
             compose.setContent { if (showing.value) VocabCardsApp(Appearance.Light, model) {} }
             click("Start review")
-            compose.onNodeWithText("fuego").assertIsDisplayed()
-            compose.onNodeWithText("fire").assertDoesNotExist()
+            val spanishFirst = compose.onAllNodesWithText("fuego").fetchSemanticsNodes().isNotEmpty()
+            val side = if (spanishFirst) Direction.ES_EN else Direction.EN_ES
+            val inverse = if (spanishFirst) Direction.EN_ES else Direction.ES_EN
+            compose.onNodeWithText(if (spanishFirst) "fire" else "fuego").assertDoesNotExist()
             compose.onNodeWithText("IPA unavailable").assertDoesNotExist()
             click("Show answer")
             compose.onNodeWithText("IPA unavailable").assertDoesNotExist()
             click("Good")
             click("Back to Home")
             click("Start review")
-            compose.waitUntil(5000) { compose.onAllNodesWithText("English → Spanish · 1 of 1").fetchSemanticsNodes().isNotEmpty() }
-            val first = runBlocking { db.reviews().latest("one", Direction.ES_EN) }
+            compose.waitUntil(5000) { compose.onAllNodesWithText(if (spanishFirst) "English → Spanish · 1 of 1" else "Spanish → English · 1 of 1").fetchSemanticsNodes().isNotEmpty() }
+            val first = runBlocking { db.reviews().latest("one", side) }
             assertNotNull(first)
-            assertNull(runBlocking { db.reviews().latest("one", Direction.EN_ES) })
-            compose.onNodeWithText("fuego").assertDoesNotExist()
+            assertNull(runBlocking { db.reviews().latest("one", inverse) })
+            compose.onNodeWithText(if (spanishFirst) "fuego" else "fire").assertDoesNotExist()
             click("Show answer")
             click("Easy")
             compose.waitUntil(5000) { compose.onAllNodesWithText("Review complete").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Answered: 1").assertExists()
-            assertEquals(first, runBlocking { db.reviews().latest("one", Direction.ES_EN) })
-            assertEquals(io.github.openspacedrepetition.Rating.EASY, runBlocking { db.reviews().latest("one", Direction.EN_ES) }!!.rating)
+            assertEquals(first, runBlocking { db.reviews().latest("one", side) })
+            assertEquals(io.github.openspacedrepetition.Rating.EASY, runBlocking { db.reviews().latest("one", inverse) }!!.rating)
         } finally {
             compose.runOnIdle { showing.value = false }
             compose.waitForIdle()
@@ -115,8 +117,6 @@ class ScheduledReviewTest {
             click("Advanced options")
             compose.onNode(hasText("Spanish → English") and hasClickAction()).assertIsNotEnabled()
             compose.onNodeWithText("Next review", substring = true).assertExists()
-            click("Review")
-            click("Advanced options")
             click("English → Spanish")
             compose.onNodeWithText("run").assertIsDisplayed()
             compose.onNodeWithText("correr").assertDoesNotExist()

@@ -43,9 +43,9 @@ internal fun TranslationComparison(
         if (dictionary.isNotEmpty()) {
             HorizontalDivider()
             Column {
-                TranslationSourceTitle(stringResource(R.string.ui_translation_dictionary))
+                ComparisonSourceTitle(stringResource(R.string.ui_translation_dictionary))
                 dictionary.forEach { option ->
-                    TranslationChoice(option, currentSource == sense.source && current == option, enabled) {
+                    ComparisonChoice(option, currentSource == sense.source && current == option, enabled) {
                         onApply(option, sense.source)
                     }
                 }
@@ -67,9 +67,9 @@ private fun TranslationProvider(
 ) {
     val option = request.result?.firstOrNull()
     Column {
-        TranslationSourceTitle(name)
+        ComparisonSourceTitle(name)
         if (option != null) {
-            TranslationChoice(option, option == selected, enabled) { onApply(option) }
+            ComparisonChoice(option, option == selected, enabled) { onApply(option) }
             if (showGoogleAttribution) TranslationAttribution()
         }
         when {
@@ -88,13 +88,13 @@ private fun TranslationProvider(
 }
 
 @Composable
-private fun TranslationSourceTitle(name: String) {
+internal fun ComparisonSourceTitle(name: String) {
     Text(name, Modifier.semantics { heading() },
         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
-private fun TranslationChoice(value: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun ComparisonChoice(value: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),

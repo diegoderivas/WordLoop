@@ -23,7 +23,7 @@ class PronunciationDictionaryTest {
         val source = "Colaboradores de Wiktionary · record · CC BY-SA 4.0"
         val english = Wiktionary.parse(html, source, "record", "record")
         assertEquals(2, english.size)
-        assertEquals(DictionaryPronunciation("/ˈɹɛkɔːd/", source), english[0].pronunciation)
+        assertEquals(DictionaryPronunciation("UK /ˈɹɛkɔːd/", source), english[0].pronunciation)
         assertEquals(DictionaryPronunciation("/ɹɪˈkɔːd/", source), english[1].pronunciation)
         assertTrue(Wiktionary.parse(html, source, "records", "record").all { it.pronunciation == null })
     }
@@ -48,8 +48,9 @@ class PronunciationDictionaryTest {
             <h4>Verb</h4><ol><li>A second sense.</li></ol>
             <h3>Etymology 3</h3><h4>Adjective</h4><ol><li>A third sense.</li></ol>
         """
-        val sounds = Wiktionary.parse(html, "test", "word", "word").map { it.pronunciation?.ipa }
-        assertEquals(listOf("/fɑː/", "/fiː/", "/fɑː/"), sounds)
+        val sounds = Wiktionary.parse(html, "test", "word", "word").map { ipaVariants(it.pronunciation?.ipa.orEmpty()) }
+        val regional = listOf(IpaVariant("/fɑː/", "UK"), IpaVariant("/fɑɹ/", "US"))
+        assertEquals(listOf(regional, listOf(IpaVariant("/fiː/", "")), regional), sounds)
     }
 
     @Test fun audioOnlyOrUnrelatedIpaDoesNotCreateATranscription() {

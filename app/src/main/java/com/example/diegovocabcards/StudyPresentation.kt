@@ -16,7 +16,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import com.example.diegovocabcards.data.Card
 
@@ -169,18 +177,72 @@ private fun StudyTile(card: Card, spanishFirst: Boolean, revealed: Boolean, modi
 }
 
 @Composable
-private fun EnglishStudyText(card: Card, style: androidx.compose.ui.text.TextStyle) {
+private fun EnglishStudyText(card: Card, style: TextStyle) {
     EnglishPronunciation(card.english, preferredIpa(card.ipa)) {
         Spacer(Modifier.width(48.dp))
-        Text(card.english, Modifier.weight(1f), style = style, textAlign = TextAlign.Center)
+        FittedStudyText(card.english, style, Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun SpanishStudyText(card: Card, style: androidx.compose.ui.text.TextStyle, attributed: Boolean) {
+private fun SpanishStudyText(card: Card, style: TextStyle, attributed: Boolean) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(card.spanish, style = style, textAlign = TextAlign.Center)
+        FittedStudyText(card.spanish, style)
         if (attributed) TranslationAttribution()
         if (GEMINI_TRANSLATION in card.source) Text(stringResource(R.string.ui_translation_suggested_by_gemini_nano), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+private val studyWordPattern = Regex("[^ \\t\\r\\n]+")
+
+@Composable
+internal fun FittedStudyText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val textStyle = LocalTextStyle.current.merge(style).copy(
+        textAlign = TextAlign.Center,
+        hyphens = Hyphens.None
+    )
+    val words = remember(text) { studyWordPattern.findAll(text).map { it.value }.distinct().toList() }
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val width = constraints.maxWidth
+        val fittedStyle = remember(words, width, textStyle, density, measurer) {
+            fun fits(candidate: TextStyle): Boolean = words.all {
+                measurer.measure(it, candidate, softWrap = false, maxLines = 1, skipCache = true).size.width <= width
+            }
+            if (!constraints.hasBoundedWidth || width == 0 || fits(textStyle)) {
+                textStyle
+            } else {
+                var low = 0f
+                var high = textStyle.fontSize.value
+                // Subpixel precision is sufficient for a pixel-constrained layout.
+                repeat(16) {
+                    val size = (low + high) / 2
+                    if (fits(textStyle.copy(fontSize = size.sp))) low = size else high = size
+                }
+                textStyle.copy(fontSize = low.sp)
+            }
+        }
+        val wrapped = remember(text, width, fittedStyle, measurer) {
+            if (!constraints.hasBoundedWidth || width == 0) text else text.split('\n').joinToString("\n") { paragraph ->
+                val output = StringBuilder(paragraph)
+                var lineStart = 0
+                for (word in studyWordPattern.findAll(paragraph)) {
+                    val start = word.range.first
+                    if (start == lineStart) continue
+                    val line = paragraph.substring(lineStart, word.range.last + 1)
+                    if (measurer.measure(line, fittedStyle, softWrap = false, maxLines = 1).size.width > width &&
+                        start > 0 && paragraph[start - 1] in " \t\r") {
+                        output.setCharAt(start - 1, '\n')
+                        lineStart = start
+                    }
+                }
+                output.toString()
+            }
+        }
+        val semantics = if (wrapped == text) Modifier else Modifier.semantics {
+            this.text = AnnotatedString(text)
+        }
+        Text(wrapped, modifier = Modifier.fillMaxWidth().then(semantics), style = fittedStyle, softWrap = false)
     }
 }

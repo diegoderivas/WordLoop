@@ -105,7 +105,6 @@ class StudyLayoutTest {
     @Test fun longManualQuestionAndRevealedContentRemainReachableWithLargerText() {
         val english = "to read between the lines when someone chooses their words very carefully"
         withCard(english, "leer entre líneas", dark = true, fontScale = 1.6f) { db ->
-            tap("Review")
             tap("Manual practice")
             tap("English → Spanish")
             tap("Start practice")
@@ -138,6 +137,41 @@ class StudyLayoutTest {
             compose.onNodeWithText("Practice complete").assertExists()
             assertTrue(runBlocking { db.reviews().schedules().first().isEmpty() })
         }
+    }
+
+    @Test fun longHeadwordsFitInScheduledAndQuickReview() {
+        withCard("Entrepreneurship", "Extraordinariamente", dark = true, fontScale = 1.5f) {
+            tap("Advanced options")
+            tap("English → Spanish")
+            assertSingleLine("Entrepreneurship")
+            captureEmulator("wordloop-1.3.1-review-long-question-dark.png")
+            tap("Show answer")
+            assertSingleLine("Extraordinariamente")
+            compose.onNodeWithContentDescription("Back").performClick()
+            tap("Quick review · 1 question")
+            tap("Show answer")
+            assertSingleLine("Entrepreneurship")
+            assertSingleLine("Extraordinariamente")
+            captureEmulator("wordloop-1.3.1-quick-review-long-answer-dark.png")
+            compose.onNodeWithContentDescription("Back").performClick()
+            if (compose.onAllNodes(hasText("Spanish → English") and hasClickAction()).fetchSemanticsNodes().isEmpty()) {
+                tap("Advanced options")
+            }
+            tap("Spanish → English")
+            assertSingleLine("Extraordinariamente")
+            tap("Show answer")
+            assertSingleLine("Entrepreneurship")
+        }
+    }
+
+    private fun assertSingleLine(term: String) {
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithText(term).assertIsDisplayed()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(term, 1, layouts.single().lineCount)
+        val layout = layouts.single()
+        assertTrue("$term: ${layout.size}, right edge ${layout.getLineRight(0)}",
+            layout.getLineRight(0) <= layout.size.width + 1f)
     }
 
     private fun withCard(

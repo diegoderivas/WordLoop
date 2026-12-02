@@ -33,9 +33,9 @@ internal object Dictionary {
             size > 32
     }
 
-    suspend fun lookup(term: String, language: String = "es"): List<Suggestion> = withContext(Dispatchers.IO) {
+    suspend fun lookup(term: String, language: String = "es", refresh: Boolean = false): List<Suggestion> = withContext(Dispatchers.IO) {
         val query = term.trim().replace(Regex("\\s+"), " ")
-        synchronized(cache) { cache["$language/$query"] }?.let { return@withContext it }
+        if (!refresh) synchronized(cache) { cache["$language/$query"] }?.let { return@withContext it }
         val exact = wikiMeanings(query, language)
         ensureActive()
         val phrase = if (exact.isEmpty()) {
@@ -46,6 +46,20 @@ internal object Dictionary {
         ensureActive()
         if (result.isNotEmpty()) synchronized(cache) { cache["$language/$query"] = result }
         result
+    }
+
+    suspend fun lookupPronunciations(term: String, language: String): List<Suggestion> = withContext(Dispatchers.IO) {
+        val primary = lookup(term, language, refresh = true)
+        if (primary.none { "Wiktionary" in it.source && "Free Dictionary API" !in it.source }) return@withContext primary
+        ensureActive()
+        val secondary = try {
+            queryFallback(term.trim().replace(Regex("\\s+"), " "))
+        } catch (_: IOException) {
+            emptyList()
+        } catch (_: JSONException) {
+            emptyList()
+        }
+        primary + secondary
     }
 
     private data class WikiPage(val html: String, val title: String, val source: String)
@@ -136,7 +150,7 @@ internal object Dictionary {
                             .find(filename)?.groupValues?.get(1).orEmpty()
                         "$region $text".trim()
                     }
-                    preferredIpa((variants + entry.optString("phonetic")).joinToString(" · ")).orEmpty()
+                    (variants + entry.optString("phonetic")).filter(String::isNotBlank).joinToString(" · ")
                 } else ""
                 val pronunciation = ipa.takeIf(String::isNotBlank)?.let { DictionaryPronunciation(it, source) }
                 val meanings = entry.getJSONArray("meanings")

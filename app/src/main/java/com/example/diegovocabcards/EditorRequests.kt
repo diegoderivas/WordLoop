@@ -19,6 +19,10 @@ internal class EditorRequest<T : Any>(private val scope: CoroutineScope) {
     var pending: Deferred<T>? = null
         private set
 
+    fun discardResult() {
+        if (!loading) result = null
+    }
+
     fun start(retry: Boolean = false, onFailure: T, fetch: suspend () -> T) {
         if (loading || (!retry && result != null)) return
         loading = true
@@ -43,7 +47,7 @@ internal class EditorRequest<T : Any>(private val scope: CoroutineScope) {
 internal class EditorSenseRequests(scope: CoroutineScope, guideScope: CoroutineScope) {
     val google = EditorRequest<List<String>>(scope)
     val translation = EditorRequest<List<String>>(scope)
-    val synonyms = EditorRequest<List<String>>(scope)
+    val examples = EditorRequest<UsageNoteResult>(scope)
     val guide = EditorRequest<UsageNoteResult>(guideScope)
 }
 

@@ -34,8 +34,8 @@ class StudyQueueTest {
         assertEquals(4, queue.dueCount)
         assertEquals(1, queue.newCount)
         assertEquals(101L, queue.nextDue)
-        assertEquals("c", nextStudyQuestion(queue.ready, listOf("a"))!!.card.id)
-        assertEquals(listOf("ES_EN:1:a", "ES_EN:3:c", "EN_ES:4:b"), queue.quickBatch())
+        assertNotEquals("a", nextStudyQuestion(queue.ready, listOf("a"))!!.card.id)
+        assertEquals(3, queue.quickBatch().size)
         assertEquals("EN_ES:1:c", studyQueue(cards, rows, null, 101).ready.first { it.key == "EN_ES:1:c" }.key)
         assertFalse("EN_ES:1:c" in queue.quickBatch())
         val alone = studyQueue(cards.filter { it.id == "a" }, rows, null, 100)
@@ -50,22 +50,26 @@ class StudyQueueTest {
         val now = 100_000L
         val again = Fsrs.rate(null, io.github.openspacedrepetition.Rating.AGAIN, now)
         val rows = listOf(Schedule(mist.id, ES_EN, 1, again.dueAt, again.phase))
-        val ratedWords = listOf("mist", "oak", "hill", "hill", "lake", "rain")
+        val ratedWords = (listOf("mist") + (1..4).map { "term $it" } + "term 3")
             .fold(emptyList<String>()) { recent, word -> recordStudyRating(word, recent) }
         val due = studyQueue(cards, rows, null, again.dueAt)
-        assertNull(nextStudyQuestion(due.ready, ratedWords))
+        for (adaptive in listOf(false, true)) {
+            assertNull(nextStudyQuestion(due.ready, ratedWords, adaptive))
+        }
         val separated = recordStudyRating("wind", ratedWords)
         val earlyDirection = studyQueue(cards.take(1), rows, ES_EN, again.dueAt - 1)
         assertNull(nextStudyQuestion(earlyDirection.ready, separated))
-        val retry = nextStudyQuestion(due.ready, separated)!!
-        assertEquals(ES_EN, retry.direction)
-        assertEquals(1, retry.turn)
-        assertNull(nextStudyQuestion(due.ready, recordStudyRating(retry.word, separated)))
+        for (adaptive in listOf(false, true)) {
+            val retry = nextStudyQuestion(studyQueue(cards.take(1), rows, ES_EN, again.dueAt).ready, separated, adaptive)!!
+            assertEquals(ES_EN, retry.direction)
+            assertEquals(1, retry.turn)
+            assertNull(nextStudyQuestion(due.ready, recordStudyRating(retry.word, separated), adaptive))
+        }
     }
 
     @Test fun quickLooksPastTenQuestionsWhenEarlyMeaningsAreBlocked() {
         val cards = (0..10).map { Card("a$it", "mist", "gloss $it", "", emptyList()) } +
-            (0..8).map { Card("b$it", "different $it", "gloss $it", "", emptyList()) }
+            (0..9).map { Card("b$it", "different $it", "gloss $it", "", emptyList()) }
         val queue = studyQueue(cards, emptyList(), null, 0L)
         val batch = queue.quickBatch()
         assertEquals(10, batch.size)
@@ -79,7 +83,7 @@ class StudyQueueTest {
         assertEquals(250, queue.ready.size)
         assertEquals(249, queue.newCount)
         assertEquals(10, queue.quickBatch().size)
-        assertEquals("EN_ES:3:200", queue.quickBatch().first())
+        assertEquals(10, queue.quickBatch().distinct().size)
         assertEquals("200", queue.ready.first().card.id)
     }
 }

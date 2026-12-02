@@ -2,6 +2,7 @@ package com.example.diegovocabcards.data
 
 import androidx.room.*
 import com.example.diegovocabcards.review.ReviewSettings
+import com.example.diegovocabcards.review.SmartReviewSettings
 import kotlinx.coroutines.flow.Flow
 
 /** One row, so restoring preferences and study history can commit together. */
@@ -20,9 +21,11 @@ internal data class LibraryBackup(
     val senses: List<Sense>,
     val tags: List<CardTag>,
     val history: List<ReviewEvent>,
-    val settings: LibrarySettings
+    val settings: LibrarySettings,
+    val smartReview: SmartReviewSettings = SmartReviewSettings()
 ) {
     fun validate() {
+        require(smartReview.id == 1)
         require(settings.language in setOf("es", "ja") && senses.all { it.language in setOf("es", "ja") })
         require(settings.id == 1 && settings.review.isValid && settings.theme in setOf("system", "light", "dark"))
         val entryIds = entries.map { it.entryId }.toSet()
@@ -55,6 +58,9 @@ internal abstract class BackupDao {
     @Query("SELECT * FROM LibrarySettings WHERE id=1") abstract fun observeSettings(): Flow<LibrarySettings?>
     @Query("SELECT * FROM LibrarySettings WHERE id=1") abstract suspend fun settings(): LibrarySettings?
     @Upsert abstract suspend fun configure(settings: LibrarySettings)
+    @Query("SELECT * FROM SmartReviewSettings WHERE id=1") abstract fun observeSmartReview(): Flow<SmartReviewSettings?>
+    @Query("SELECT * FROM SmartReviewSettings WHERE id=1") abstract suspend fun smartReview(): SmartReviewSettings?
+    @Upsert abstract suspend fun configureSmartReview(settings: SmartReviewSettings)
     @Insert protected abstract suspend fun addEntries(rows: List<Entry>)
     @Insert protected abstract suspend fun addSenses(rows: List<Sense>)
     @Insert protected abstract suspend fun addTags(rows: List<CardTag>)
@@ -64,7 +70,8 @@ internal abstract class BackupDao {
 
     @Transaction
     open suspend fun snapshot(fallback: LibrarySettings) =
-        LibraryBackup(entries(), senses(), tags(), events(), settings() ?: fallback)
+        LibraryBackup(entries(), senses(), tags(), events(), settings() ?: fallback,
+            smartReview() ?: SmartReviewSettings.NewInstallation)
 
     @Transaction
     open suspend fun restore(backup: LibraryBackup) {
@@ -76,5 +83,6 @@ internal abstract class BackupDao {
         addTags(backup.tags)
         addEvents(backup.history)
         configure(backup.settings)
+        configureSmartReview(backup.smartReview)
     }
 }

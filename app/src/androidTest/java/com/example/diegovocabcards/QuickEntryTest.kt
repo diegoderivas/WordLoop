@@ -41,27 +41,22 @@ class QuickEntryTest {
                 enter("English word or phrase", terms[i])
                 enter("Spanish translation", meanings[i])
                 if (i == 0) {
-                    click("Card details")
                     enter("Example", "I brush up on my English.")
                     enter("New tag", "personal")
-                    click("Done")
+                    click("Add")
                     db.openHelper.writableDatabase.execSQL(
                         "CREATE TRIGGER reject_save BEFORE INSERT ON Sense BEGIN SELECT RAISE(ABORT, 'test'); END"
                     )
                     click("Save and add another")
                     compose.waitUntil(5000) { model.failedId != null }
                     compose.onNodeWithText("refrescar").assertExists()
-                    click("Card details")
                     compose.onNodeWithText("personal").assertExists()
-                    click("Done")
                     db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_save")
                 }
                 if (i == 1) {
-                    click("Card details")
                     compose.onNodeWithText("I brush up on my English.").assertDoesNotExist()
                     compose.onNodeWithText("personal").assertExists()
                     click("diario")
-                    click("Done")
                 }
                 click(if (i == terms.lastIndex) "Save card" else "Save and add another")
                 compose.waitUntil(5000) { !model.saving && model.saved == null }

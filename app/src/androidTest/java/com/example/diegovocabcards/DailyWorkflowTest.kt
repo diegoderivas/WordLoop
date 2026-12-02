@@ -43,9 +43,7 @@ class DailyWorkflowTest {
             enter("Spanish translation", "fuego")
             compose.onNodeWithText("Save card").assertIsDisplayed().assertIsEnabled()
             captureEmulator("ui-audit-editor-keyboard-light.png")
-            tap("Card details")
             enter("New tag", "calor")
-            tap("Done")
             tap("Save card")
             waitFor("Search English or Spanish")
             compose.onNodeWithText("Search English or Spanish").performTextInput("fue")
@@ -79,7 +77,12 @@ class DailyWorkflowTest {
             compose.waitUntil(10000) { runBlocking { db.backup().countEvents() == 1 } }
             compose.onNodeWithContentDescription("Back").performClick()
             tap("Library")
-            tap("fuego o incendio")
+            val reviewed = runBlocking { db.backup().events().single().senseId }
+            if (reviewed == "job") {
+                if (compose.onAllNodesWithText("Tag · calor").fetchSemanticsNodes().isNotEmpty()) tap("Tag · calor")
+                compose.onNodeWithText("Search English or Spanish").performTextClearance()
+            }
+            tap(if (reviewed == "job") "despedir" else "fuego o incendio")
             tap("View history")
             waitFor("Recent history")
             captureEmulator("respaldo-progreso-claro.png")

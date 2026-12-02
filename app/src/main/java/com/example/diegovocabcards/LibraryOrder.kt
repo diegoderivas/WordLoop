@@ -15,7 +15,7 @@ internal data class LibraryRow(val card: Card, val sides: List<LibrarySide>)
 
 internal fun organiseLibrary(
     newestFirst: List<Card>, schedules: List<Schedule>, query: String, tag: String?, direction: Direction?,
-    status: String?, order: LibraryOrder, language: String? = null
+    status: String?, order: LibraryOrder, language: String? = null, now: Long = System.currentTimeMillis()
 ): List<LibraryRow> {
     val term = query.trim()
     val bySide = schedules.associateBy { it.senseId to it.direction }
@@ -31,6 +31,6 @@ internal fun organiseLibrary(
         LibraryOrder.Newest -> matches
         LibraryOrder.Oldest -> matches.asReversed()
         LibraryOrder.Alphabetical -> matches.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.card.english })
-        LibraryOrder.Due -> matches.sortedBy { row -> row.sides.mapNotNull { it.schedule?.dueAt }.minOrNull() ?: Long.MAX_VALUE }
+        LibraryOrder.Due -> matches.sortedBy { row -> row.sides.minOf { it.schedule?.dueAt ?: now } }
     }
 }

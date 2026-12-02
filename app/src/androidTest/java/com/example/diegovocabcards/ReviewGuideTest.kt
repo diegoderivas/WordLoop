@@ -47,7 +47,8 @@ class ReviewGuideTest {
                 if (++calls == 1) UsageNoteResult.Error else UsageNoteResult.Ready(note)
             }
             compose.setContent { active?.let { key(it) { VocabCardsApp(Appearance.Light, it, guideGenerator = generator) {} } } }
-            tap("Start review")
+            tap("Advanced options")
+            tap("Spanish → English")
             compose.onNodeWithText("/test/").assertDoesNotExist()
             tap("Show answer")
             compose.onNodeWithText("/test/").assertExists()

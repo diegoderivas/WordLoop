@@ -3,12 +3,18 @@ package com.example.diegovocabcards
 import android.os.Bundle
 import android.content.Intent
 import androidx.compose.runtime.mutableStateOf
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import com.example.diegovocabcards.data.LibrarySettings
+import com.example.diegovocabcards.review.SmartReviewSettings
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -49,10 +55,29 @@ class MainActivity : ComponentActivity() {
         val reviewPreferences = getSharedPreferences("review", MODE_PRIVATE)
         val legacy = LibrarySettings(theme = Appearance.fromKey(preferences.getString("theme", null)).key,
             automaticSpeech = reviewPreferences.getBoolean("automatic_voice", true), review = reviewPreferences.readReviewSettings())
-        val settingsFlow = vocabulary.backup.observeSettings().map { it ?: legacy }
+        val settingsFlow = vocabulary.backup.observeSettings().combine(vocabulary.backup.observeSmartReview()) { settings, smart ->
+            Result.success((settings ?: legacy) to (smart ?: SmartReviewSettings.NewInstallation))
+        }.catch { error ->
+            if (error !is IllegalStateException && error !is android.database.sqlite.SQLiteException) throw error
+            emit(Result.failure(error))
+        }
         setContent {
-            val stored by settingsFlow.collectAsState(initial = null)
-            val settings = stored ?: return@setContent
+            val loaded by settingsFlow.collectAsState(initial = null)
+            val result = loaded ?: return@setContent
+            if (result.isFailure) {
+                DiegoVocabCardsTheme(darkTheme = isSystemInDarkTheme()) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(Modifier.safeDrawingPadding().padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("WordLoop could not open your library.", style = MaterialTheme.typography.titleLarge)
+                            Text("Keep the app installed and retain any backup. Try reopening WordLoop. If the problem persists, contact support before uninstalling or clearing storage.")
+                            Button(onClick = { recreate() }) { Text("Try again") }
+                        }
+                    }
+                }
+                return@setContent
+            }
+            val (settings, activeSmart) = result.getOrThrow()
             val mode = Appearance.fromKey(settings.theme)
             val dark = mode.isDark(isSystemInDarkTheme())
             SideEffect {
@@ -65,6 +90,7 @@ class MainActivity : ComponentActivity() {
                 ProvideAndroidPronunciation(lifecycle, settings.voice) {
                     VocabCardsApp(mode, vocabulary, settings.review, automaticSpeech = settings.automaticSpeech,
                         backupDefaults = settings,
+                        smartReview = activeSmart, onSmartReviewChange = vocabulary::configureSmartReview,
                         sharedText = sharedText.value, onSharedTextHandled = { sharedText.value = null },
                         onVoiceChange = { name -> vocabulary.configure(legacy) { it.copy(voice = name) } },
                         onAutomaticSpeech = { value -> vocabulary.configure(legacy) { it.copy(automaticSpeech = value) } },

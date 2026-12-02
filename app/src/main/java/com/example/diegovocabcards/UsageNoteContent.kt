@@ -22,7 +22,8 @@ internal fun UsageNoteOffer(
     onRequest: (Boolean) -> Unit,
     enabled: Boolean,
     synonyms: List<String>,
-    onAddExample: (String) -> Unit
+    onAddExample: (String) -> Unit,
+    showRegenerate: Boolean = true
 ) {
     if (request.loading) {
         Text(stringResource(R.string.ui_preparing_usage_guide), style = MaterialTheme.typography.bodySmall)
@@ -60,7 +61,9 @@ internal fun UsageNoteOffer(
                             }
                         }
                     }
-                    TextButton(onClick = { start() }, enabled = enabled) { Text(stringResource(R.string.ui_generate_again)) }
+                    if (showRegenerate) TextButton(onClick = { start() }, enabled = enabled) {
+                        Text("Regenerate guide")
+                    }
                 }
             }
         }

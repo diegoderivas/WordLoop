@@ -27,17 +27,18 @@ import androidx.compose.ui.unit.dp
 import com.example.diegovocabcards.data.Card
 import java.util.UUID
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import android.database.sqlite.SQLiteException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal enum class MeaningField { Spanish, Definition, Categories, Example, Synonyms }
+internal enum class MeaningField { Spanish, Definition, Categories, Example }
 
 internal fun fieldsFrom(suggestion: Suggestion): Map<MeaningField, String> = mapOf(
     MeaningField.Spanish to suggestion.spanish.firstOrNull().orEmpty(),
     MeaningField.Definition to suggestion.definition,
     MeaningField.Categories to suggestion.category,
-    MeaningField.Example to suggestion.examples.firstOrNull().orEmpty(),
-    MeaningField.Synonyms to ""
+    MeaningField.Example to suggestion.examples.firstOrNull().orEmpty()
 )
 
 internal fun mergeMeaningFields(
@@ -69,7 +70,7 @@ internal fun CardEditor(
     translate: suspend (String, Suggestion) -> String? = LocalSenseTranslation::suggest,
     nanoOptions: suspend (String, Suggestion, SenseRequest) -> List<String> = ::nanoSenseOptions,
     usageNotes: UsageNoteGenerator = NanoUsageNotes,
-    ipaSuggestion: suspend (IpaContext) -> String? = ::suggestIpa,
+    ipaSuggestion: suspend (IpaContext) -> String? = defaultIpaSuggestion,
     fromStudy: Boolean = false,
     language: String = original?.language ?: "es",
     exitGuard: EditorExitGuard? = null,
@@ -82,12 +83,12 @@ internal fun CardEditor(
     var spanish by rememberSaveable { mutableStateOf(original?.spanish.orEmpty()) }
     var example by rememberSaveable { mutableStateOf(original?.example.orEmpty()) }
     var guideEdited by rememberSaveable { mutableStateOf(false) }
+    var guideSaving by remember { mutableStateOf(false) }
     var changingMeaning by rememberSaveable(english.trim()) { mutableStateOf(false) }
     var comparing by rememberSaveable(english.trim()) { mutableStateOf(false) }
-    var details by rememberSaveable { mutableStateOf(false) }
     var editingCategory by rememberSaveable { mutableStateOf(false) }
     var definition by rememberSaveable { mutableStateOf(original?.definition.orEmpty()) }
-    var synonyms by rememberSaveable { mutableStateOf(original?.synonyms.orEmpty()) }
+    val synonyms = original?.synonyms.orEmpty()
     var senseCategories by rememberSaveable { mutableStateOf(original?.senseCategories.orEmpty()) }
     val localCards by model.cards.collectAsState(initial = emptyList())
     var manualFields by rememberSaveable {
@@ -97,7 +98,6 @@ internal fun CardEditor(
     var retainedSource by rememberSaveable { mutableStateOf(original?.source.orEmpty()) }
     var activeSource by rememberSaveable { mutableStateOf("") }
     var exampleSource by rememberSaveable { mutableStateOf("") }
-    var synonymSource by rememberSaveable { mutableStateOf("") }
     var translationSource by rememberSaveable { mutableStateOf("") }
     var translationEdited by rememberSaveable { mutableStateOf(false) }
     var usageNote by rememberSaveable { mutableStateOf(original?.usageNote.orEmpty()) }
@@ -108,8 +108,7 @@ internal fun CardEditor(
         (original?.ipaSource.isNullOrBlank() && ipa.isNotBlank())) }
     val currentValues = mapOf(
         MeaningField.Spanish to spanish, MeaningField.Definition to definition,
-        MeaningField.Categories to senseCategories, MeaningField.Example to example,
-        MeaningField.Synonyms to synonyms
+        MeaningField.Categories to senseCategories, MeaningField.Example to example
     )
     val automatic = MeaningField.entries.filter { it.name in automaticFields }.toSet()
     val manual = MeaningField.entries.filter { it.name in manualFields }.toSet()
@@ -119,7 +118,6 @@ internal fun CardEditor(
             MeaningField.Definition -> definition = value
             MeaningField.Categories -> senseCategories = value
             MeaningField.Example -> example = value
-            MeaningField.Synonyms -> synonyms = value
         }
     }
     fun editValue(field: MeaningField, value: String) {
@@ -130,10 +128,6 @@ internal fun CardEditor(
         if (field == MeaningField.Example && exampleSource.isNotBlank()) {
             if (value.isNotBlank()) retainedSource = combineSources(retainedSource, exampleSource)
             exampleSource = ""
-        }
-        if (field == MeaningField.Synonyms && synonymSource.isNotBlank()) {
-            if (value.isNotBlank()) retainedSource = combineSources(retainedSource, synonymSource)
-            synonymSource = ""
         }
         if (field == MeaningField.Spanish) {
             if (value.isNotBlank()) retainedSource = combineSources(retainedSource, translationSource)
@@ -155,18 +149,17 @@ internal fun CardEditor(
     var selectedKey by rememberSaveable(currentQuery) { mutableStateOf<String?>(null) }
     var more by rememberSaveable(currentQuery) { mutableStateOf(false) }
     var showSources by remember { mutableStateOf(false) }
-    var choosingExample by rememberSaveable(currentQuery) { mutableStateOf(false) }
-    var showAllSynonyms by rememberSaveable(currentQuery, selectedKey) { mutableStateOf(false) }
     val selected = suggestions.firstOrNull { it.selectionKey() == selectedKey }
     val scope = key(id, currentQuery) { rememberCoroutineScope() }
     val nanoMutex = remember(id) { Mutex() }
     val requests = remember(scope) { EditorRequests(scope, model.guideScope, nanoMutex) }
     DisposableEffect(requests) { onDispose { requests.closeDraft() } }
     // A saved card also supplies a context for manually requested translations.
+    var manualExampleSense by remember(currentQuery) { mutableStateOf<Suggestion?>(null) }
     val providerSense = selected ?: original?.takeIf { it.english == currentQuery }?.let {
         Suggestion(it.definition.ifBlank { it.spanish }, it.senseCategories, it.source,
             examples = it.example.lines().filter(String::isNotBlank), language = language)
-    }
+    } ?: manualExampleSense?.takeIf { it.spanish.firstOrNull() == spanish.trim() }
     val providers = providerSense?.let(requests::forSense)
     fun requestGoogle(retry: Boolean = false) {
         val sense = providerSense ?: return
@@ -178,20 +171,41 @@ internal fun CardEditor(
             })
         }
     }
-    fun requestNano(task: SenseRequest, retry: Boolean = false) {
+    fun requestNanoTranslation(retry: Boolean = false) {
         val sense = providerSense ?: return
-        val service = providers ?: return
-        val request = if (task == SenseRequest.Translation) service.translation else service.synonyms
-        request.start(retry, emptyList()) {
-            requests.nano.withLock { nanoOptions(currentQuery, sense, task) }
+        providers?.translation?.start(retry, emptyList()) {
+            requests.nano.withLock { nanoOptions(currentQuery, sense, SenseRequest.Translation) }
                 .map(String::trim).filter(String::isNotBlank)
         }
     }
-    fun requestGuide(retry: Boolean = false, download: Boolean = false) {
+    fun requestGuide(retry: Boolean = false, download: Boolean = false, examplesOnly: Boolean = false) {
         if (usageNote.isNotBlank() && !retry) return
-        val sense = providerSense ?: return
-        providers?.guide?.start(retry, UsageNoteResult.Error) {
-            requests.nano.withLock { usageNotes.generate(usageNotePrompt(currentQuery, sense), download) {} }
+        val sense = providerSense ?: if (examplesOnly && currentQuery.isNotBlank() && spanish.isNotBlank()) {
+            Suggestion(definition.ifBlank { spanish.trim() }, senseCategories, "",
+                spanish = listOf(spanish.trim()), language = language).also { manualExampleSense = it }
+        } else return
+        val request = requests.forSense(sense).guide
+        val avoid = if (examplesOnly && retry) (request.result as? UsageNoteResult.Ready)?.note?.examples.orEmpty()
+            else emptyList()
+        request.start(retry, UsageNoteResult.Error) {
+            requests.nano.withLock { usageNotes.generate(usageNotePrompt(currentQuery, sense, avoid), download) {} }
+        }
+    }
+    val exampleSense = if (original != null && currentQuery.isNotBlank() && spanish.isNotBlank()) {
+        (providerSense ?: Suggestion(spanish.trim(), senseCategories, ""))
+            .copy(spanish = listOf(spanish.trim()), category = senseCategories, language = language)
+    } else null
+    val editExamples = exampleSense?.let { requests.forSense(it).examples }
+    fun requestExamples(download: Boolean = false) {
+        if (original == null) {
+            requestGuide(retry = true, download = download, examplesOnly = true)
+            return
+        }
+        val sense = exampleSense ?: return
+        val request = editExamples ?: return
+        val avoid = (request.result as? UsageNoteResult.Ready)?.note?.examples.orEmpty()
+        request.start(retry = true, UsageNoteResult.Error) {
+            requests.nano.withLock { usageNotes.generate(usageNotePrompt(currentQuery, sense, avoid), download) {} }
         }
     }
     fun applyTranslation(value: String, source: String, explicitly: Boolean) {
@@ -212,17 +226,16 @@ internal fun CardEditor(
         selected != null && english.trim() == currentQuery && selectedKey == selected.selectionKey() &&
             field.name !in manualFields
     LaunchedEffect(selected) {
-        if (selected != null) {
+        if (original == null && selected != null) {
             requestGoogle()
-            requestNano(SenseRequest.Translation)
+            requestNanoTranslation()
             requestGuide()
-            requestNano(SenseRequest.Synonyms)
         }
     }
     val googleResult = providers?.google?.result
     val geminiResult = providers?.translation?.result
     LaunchedEffect(selected, googleResult, geminiResult) {
-        if (canFill(MeaningField.Spanish)) {
+        if (original == null && canFill(MeaningField.Spanish)) {
             val gemini = geminiResult?.firstOrNull()
             val candidate = gemini ?: googleResult?.firstOrNull()
             if (candidate != null) {
@@ -232,8 +245,8 @@ internal fun CardEditor(
     }
     val suggestedGuide = (providers?.guide?.result as? UsageNoteResult.Ready)?.note
     LaunchedEffect(selected, suggestedGuide) {
-        if (selected != null && selected.examples.none(String::isNotBlank) &&
-            canFill(MeaningField.Example) && example.isBlank()) {
+        val useGenerated = original == null && providerSense != null && MeaningField.Example.name !in manualFields
+        if (useGenerated) {
             suggestedGuide?.examples?.firstOrNull(String::isNotBlank)?.let {
                 example = it
                 exampleSource = GENERATED_WITH_NANO
@@ -274,37 +287,65 @@ internal fun CardEditor(
         val first = sounds.firstOrNull()
         first?.takeIf { sounds.all { sound -> sound?.ipa == it.ipa } }
     }
-    val ipaContext = lookupSucceeded?.takeIf { selectedKey == null || selected != null }?.let {
+    val automaticIpaContext = lookupSucceeded?.takeIf { selectedKey == null || selected != null }?.let {
         ipaContext(currentQuery, selected, ipaCandidates, original, lookupSucceeded = it)
     }
-    val ipaScope = rememberCoroutineScope()
-    val ipaRequests = remember(id) { mutableMapOf<IpaContext, EditorRequest<String>>() }
-    val ipaRequest = ipaContext?.takeIf { dictionaryIpa == null }
-        ?.let { ipaRequests.getOrPut(it) { EditorRequest(ipaScope) } }
+    val nanoIpaContext = automaticIpaContext ?: if (currentQuery.length in 2..240 &&
+        lookupSucceeded != null && (selectedKey == null || selected != null) &&
+        (ipaCandidates.isEmpty() || (original?.english == currentQuery && definition.isNotBlank()))) {
+        IpaContext(currentQuery, senseCategories, definition, example.lineSequence().firstOrNull().orEmpty(), spanish)
+    } else null
+    val ipaRequests = remember(scope) { mutableMapOf<IpaContext, EditorRequest<String>>() }
+    val explicitIpa = remember(scope) { mutableStateMapOf<IpaContext, Boolean>() }
+    val ipaRequest = nanoIpaContext?.let { ipaRequests.getOrPut(it) { EditorRequest(scope) } }
     val ipaAnswer = ipaRequest?.result
-    val ipaSelectionKey = selectedKey
-    LaunchedEffect(dictionaryIpa, ipaContext, ipaAnswer, ipa, manualIpa, currentQuery, ipaSelectionKey) {
-        if (ipa.isNotBlank() || manualIpa || english.trim() != currentQuery || selectedKey != ipaSelectionKey ||
-            lookupSucceeded == null || (selectedKey != null && selected == null)) return@LaunchedEffect
+    val refreshScope = key(id, currentQuery, selectedKey) { rememberCoroutineScope() }
+    val refreshedIpa = remember(refreshScope) { EditorRequest<List<Suggestion>>(refreshScope) }
+    val comparisonCandidates = refreshedIpa.result.orEmpty().filter { candidate ->
+        val sense = selected ?: savedSenseMatches.singleOrNull()
+        if (sense != null) candidate.category == sense.category &&
+            senseText(candidate.definition) == senseText(sense.definition) &&
+            (sense.usage.isBlank() || candidate.usage.isBlank() || sense.usage == candidate.usage)
+        else if (original?.english == currentQuery && original.definition.isNotBlank()) {
+            senseText(candidate.definition) == senseText(original.definition) &&
+                (original.senseCategories.isBlank() || candidate.category.equals(original.senseCategories, true))
+        } else false
+    }
+    val availableIpa = if (selected != null || savedSenseMatches.isNotEmpty() || dictionaryIpa != null) {
+        ipaCandidates.mapNotNull { it.pronunciation }
+    } else emptyList()
+    val refreshedSounds = when {
+        comparisonCandidates.isNotEmpty() -> comparisonCandidates.mapNotNull { it.pronunciation }
+        selected == null && savedSenseMatches.isEmpty() && original?.definition.isNullOrBlank() ->
+            refreshedIpa.result.orEmpty().mapNotNull { it.pronunciation }.distinct()
+                .takeIf { it.size == 1 && refreshedIpa.result.orEmpty().all { option -> option.pronunciation != null } }.orEmpty()
+        else -> emptyList()
+    }
+    fun requestIpa(context: IpaContext, retry: Boolean) {
+        ipaRequest?.start(retry = retry, onFailure = "") {
+            nanoMutex.withLock { ipaSuggestion(context)?.let(::parseSuggestedIpa).orEmpty() }
+        }
+    }
+    LaunchedEffect(dictionaryIpa, automaticIpaContext, ipaAnswer, ipa, manualIpa, currentQuery, selectedKey) {
+        if (original != null || ipa.isNotBlank() || manualIpa ||
+            english.trim() != currentQuery || lookupSucceeded == null || (selectedKey != null && selected == null)) return@LaunchedEffect
         if (dictionaryIpa != null) {
             ipa = dictionaryIpa.ipa
             ipaSource = dictionaryIpa.source
-        } else if (ipaContext != null && ipaRequest != null) {
-            if (ipaAnswer != null) {
-                if (ipaAnswer.isNotBlank()) {
-                    ipa = ipaAnswer
-                    ipaSource = GEMINI_IPA
-                }
-            } else {
-                ipaRequest.start(onFailure = "") {
-                    nanoMutex.withLock { ipaSuggestion(ipaContext)?.let(::parseSuggestedIpa).orEmpty() }
-                }
+        } else if (automaticIpaContext != null && explicitIpa[automaticIpaContext] != true) {
+            if (ipaAnswer == null) requestIpa(automaticIpaContext, retry = false)
+            else if (ipaAnswer.isNotBlank()) {
+                ipa = ipaAnswer
+                ipaSource = GEMINI_IPA
             }
         }
     }
+    fun proposedFields(value: Suggestion): Map<MeaningField, String> = fieldsFrom(value).let { fields ->
+        if (original == null) fields else fields + (MeaningField.Definition to definition)
+    }
     fun applySuggestion(value: Suggestion, replaceManual: Boolean = false) {
         touched = true
-        val incoming = fieldsFrom(value)
+        val incoming = proposedFields(value)
         val merged = mergeMeaningFields(currentValues, incoming, automatic, manual, replaceManual)
         val applied = merged.keys.filter { field ->
             incoming.getValue(field).isNotBlank() &&
@@ -319,20 +360,12 @@ internal fun CardEditor(
             translationEdited = false
         }
         if (MeaningField.Example in automatic || MeaningField.Example in applied) exampleSource = ""
-        if (MeaningField.Synonyms in automatic || MeaningField.Synonyms in applied) synonymSource = ""
-        if (!manualIpa) {
-            val savedSound = original?.takeIf { it.english == currentQuery &&
-                (it.definition.isBlank() || senseText(it.definition) == senseText(value.definition)) }
-            val savedIpa = preferredIpa(savedSound?.ipa.orEmpty())
-            val dictionarySound = value.pronunciation?.let { sound ->
-                preferredIpa(sound.ipa)?.let { sound.copy(ipa = it) }
-            }
-            ipa = savedIpa ?: dictionarySound?.ipa.orEmpty()
-            ipaSource = if (savedIpa != null) savedSound?.ipaSource.orEmpty() else dictionarySound?.source.orEmpty()
+        if (original == null && !manualIpa) {
+            val dictionarySound = value.pronunciation
+            ipa = preferredIpa(dictionarySound?.ipa.orEmpty()).orEmpty()
+            ipaSource = if (ipa.isNotBlank()) dictionarySound?.source.orEmpty() else ""
         }
         selectedKey = value.selectionKey()
-        choosingExample = false
-        showAllSynonyms = false
         proposed = null
     }
     fun selectExample(value: String) {
@@ -345,27 +378,23 @@ internal fun CardEditor(
             value in selected?.examples.orEmpty() -> selected?.source.orEmpty()
             else -> GENERATED_WITH_NANO
         }
-        choosingExample = false
-    }
-    fun toggleSynonym(value: String, source: String) {
-        val terms = commaSeparatedValues(synonyms)
-        val existing = terms.firstOrNull { senseText(it) == senseText(value) }
-        val updated = if (existing != null) terms - existing else terms + value
-        editValue(MeaningField.Synonyms, updated.joinToString(", "))
-        if (existing == null) synonymSource = combineSources(synonymSource, source)
     }
     var tags by rememberSaveable { mutableStateOf(ArrayList(original?.tags ?: initialTags)) }
     var pending by rememberSaveable { mutableStateOf("") }
     var confirm by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    val busy = model.saving || model.saved != null
+    val busy = model.saving || model.saved != null || guideSaving
     val valid = english.isNotBlank() && spanish.isNotBlank() && !busy
     val effectiveTags = (tags + pending.split(',').map { it.trim() }.filter { it.isNotEmpty() })
         .distinctBy { it.lowercase() }
+    val source = if (original != null && retainedSource == original.source &&
+        listOf(activeSource, translationSource, exampleSource).all(String::isBlank)) original.source
+    else storedAttribution(combineSources(retainedSource, activeSource, translationSource, exampleSource))
+    val savedIpa = if (original != null && ipa == preferredIpa(original.ipa).orEmpty() && ipaSource == original.ipaSource)
+        original.ipa else formattedIpa(ipa)
     val draft = Card(id, english.trim(), spanish.trim(), example.trim(), effectiveTags, definition,
-        synonyms, senseCategories,
-        storedAttribution(combineSources(retainedSource, activeSource, translationSource, synonymSource, exampleSource)),
-        if (guideEdited) usageNote else usageNote.ifBlank { suggestedGuide?.forStorage().orEmpty() }, generatedExamples, formattedIpa(ipa), ipaSource, language)
+        synonyms, senseCategories, source,
+        if (original != null || guideEdited) usageNote else usageNote.ifBlank { suggestedGuide?.forStorage().orEmpty() }, generatedExamples, savedIpa, ipaSource, language)
     var discard by remember { mutableStateOf(false) }
     val baseline = original ?: Card(id, initialEnglish.trim(), "", "", initialTags, language = language)
     val dirty by rememberUpdatedState(touched && draft != baseline)
@@ -386,8 +415,87 @@ internal fun CardEditor(
     }
     fun save(next: AfterSave) {
         focus.clearFocus()
-        val pending = providers?.guide?.pending.takeIf { selected != null && !guideEdited && draft.usageNote.isBlank() }
+        val pending = providers?.guide?.pending.takeIf { original == null && selected != null && !guideEdited && draft.usageNote.isBlank() }
         model.save(draft, next, requests.retainForSave(pending))
+    }
+
+    @Composable
+    fun WordClassFields() {
+            Text(stringResource(R.string.ui_word_class), style = MaterialTheme.typography.titleSmall)
+            if (editingCategory) {
+                OutlinedTextField(senseCategories, { editValue(MeaningField.Categories, it) }, Modifier.fillMaxWidth(),
+                enabled = !busy, label = { Text(stringResource(R.string.ui_word_classes)) })
+                TextButton(onClick = { editingCategory = false }) { Text(stringResource(R.string.ui_done)) }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val labels = commaSeparatedValues(senseCategories).map { categoryLabel(it.lowercase()) }
+                    Text(labels.joinToString(" · ").ifBlank { "Unspecified" }, Modifier.weight(1f))
+                    TextButton(onClick = { editingCategory = true }, enabled = !busy) { Text(stringResource(R.string.ui_edit_word_class)) }
+                }
+            }
+    }
+
+    @Composable
+    fun TagFields() {
+            Text(stringResource(R.string.ui_tags), style = MaterialTheme.typography.titleMedium)
+            if (tags.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    tags.forEach { label ->
+                        InputChip(selected = true, enabled = !busy,
+                        onClick = { touched = true; tags = ArrayList(tags - label) },
+                        label = { Text(label) }, trailingIcon = { Text("×") })
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(pending, { touched = true; pending = it }, Modifier.weight(1f), enabled = !busy,
+                label = { Text(stringResource(R.string.ui_new_tag)) }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { addPending(); focus.clearFocus() }))
+                TextButton(onClick = { addPending() }, enabled = pending.isNotBlank() && !busy) { Text(stringResource(R.string.ui_add)) }
+            }
+            val available = knownTags.filter { label -> tags.none { it.equals(label, ignoreCase = true) } }
+            if (available.isNotEmpty()) {
+                TagMenu("Choose existing tag", available, enabled = !busy) {
+                    touched = true
+                    tags = ArrayList(tags + it)
+                }
+            }
+    }
+
+    @Composable
+    fun SourceFields() {
+        SavedUsageContent("", generatedExamples, onRemoveExample = { removed ->
+            touched = true
+            generatedExamples = generatedExamples.lines().filterNot { it == removed }.joinToString("\n")
+        })
+        val sources = combineSources(retainedSource, activeSource, translationSource, exampleSource, ipaSource,
+        *suggestions.map { it.source }.toTypedArray())
+        if (sources.isNotEmpty()) TextButton(onClick = { showSources = true }) { Text(stringResource(R.string.ui_sources_and_licences)) }
+        if (showSources && sources.isNotEmpty()) {
+            val uriHandler = LocalUriHandler.current
+            AlertDialog(onDismissRequest = { showSources = false }, title = { Text(stringResource(R.string.ui_sources_and_licences)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    sources.lineSequence().filter { it.isNotBlank() }.distinct().forEach { line ->
+                        if (line.startsWith("https://")) {
+                            TextButton(onClick = { runCatching { uriHandler.openUri(line) } }) {
+                                Text(when {
+                                    "creativecommons.org" in line -> "View licence"
+                                    "developers.google.com/ml-kit" in line -> "About translation"
+                                    else -> "View original entry"
+                                })
+                            }
+                        } else Text(sourceDisplay(line))
+                    }
+                    if (GOOGLE_TRANSLATION in sources) {
+                        Text("This app may contain translations powered by Google. Google disclaims all warranties related to the translations, " +
+                        "express or implied, including warranties of accuracy, reliability, merchantability, " +
+                        "fitness for a particular purpose and non-infringement.")
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = { showSources = false }) { Text(stringResource(R.string.ui_close)) } })
+        }
     }
 
     Column(Modifier.fillMaxWidth().heightIn(max = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp)) {
@@ -400,9 +508,8 @@ internal fun CardEditor(
                             automaticFields = arrayListOf()
                             activeSource = ""
                             if (MeaningField.Example in automatic) exampleSource = ""
-                            if (MeaningField.Synonyms in automatic) synonymSource = ""
                             if (MeaningField.Spanish in automatic) translationSource = ""
-                            if (!manualIpa) { ipa = ""; ipaSource = "" }
+                            if (original == null && !manualIpa) { ipa = ""; ipaSource = "" }
                         }
                         touched = true
                         english = value
@@ -426,6 +533,46 @@ internal fun CardEditor(
                     manualIpa = true
                 }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
                 label = { Text(stringResource(R.string.ui_pronunciation_ipa)) }, placeholder = { Text("/…/") })
+                var comparingIpa by rememberSaveable(currentQuery, selectedKey) { mutableStateOf(false) }
+                TextButton(
+                    modifier = Modifier.semantics {
+                        stateDescription = if (comparingIpa) "Expanded" else "Collapsed"
+                    },
+                    enabled = !busy,
+                    onClick = { focus.clearFocus(); comparingIpa = !comparingIpa }
+                ) {
+                    Text("Compare Pronunciations")
+                    Spacer(Modifier.width(6.dp))
+                    Icon(androidx.compose.ui.res.painterResource(
+                        if (comparingIpa) R.drawable.expand_less else R.drawable.expand_more), null)
+                }
+                if (comparingIpa) PronunciationComparison(
+                    current = ipa, currentSource = ipaSource,
+                    sounds = (availableIpa + refreshedSounds).distinct(),
+                    dictionaryLoading = refreshedIpa.loading,
+                    dictionaryChecked = refreshedIpa.result != null,
+                    nano = ipaRequest,
+                    nanoUnavailable = ipaSuggestion === defaultIpaSuggestion && NanoUsageNotes.unsupported,
+                    canGenerate = nanoIpaContext != null,
+                    enabled = !busy,
+                    onRefresh = {
+                        refreshedIpa.start(retry = true, onFailure = emptyList()) {
+                            lookup?.invoke(currentQuery) ?: Dictionary.lookupPronunciations(currentQuery, language)
+                        }
+                    },
+                    onGenerate = {
+                        if (nanoIpaContext != null) {
+                            explicitIpa[nanoIpaContext] = true
+                            requestIpa(nanoIpaContext, retry = true)
+                        }
+                    },
+                    onApply = { value, source ->
+                        ipa = value
+                        ipaSource = source
+                        manualIpa = true
+                        touched = true
+                    }
+                )
             }
             val matches = localCards.filter { it.language == language && it.id != original?.id && currentQuery.isNotBlank() &&
                 senseText(it.english) == senseText(currentQuery) }
@@ -478,7 +625,7 @@ internal fun CardEditor(
                 fun choose(suggestion: Suggestion) {
                     changingMeaning = false
                     more = false
-                    val incoming = fieldsFrom(suggestion)
+                    val incoming = proposedFields(suggestion)
                     val preserving = mergeMeaningFields(currentValues, incoming, automatic, manual, false)
                     val replacing = mergeMeaningFields(currentValues, incoming, automatic, manual, true)
                     if (preserving != replacing) proposed = suggestion else if (suggestion != selected) {
@@ -569,13 +716,46 @@ internal fun CardEditor(
                                 applyTranslation(value, source, explicitly = true)
                             },
                             onGoogle = { requestGoogle(retry = true) },
-                            onGemini = { requestNano(SenseRequest.Translation, retry = true) }
+                            onGemini = { requestNanoTranslation(retry = true) }
                         )
                     }
                 }
             }
             var guideExpanded by rememberSaveable { mutableStateOf(false) }
-            var guideEditing by rememberSaveable { mutableStateOf(false) }
+            var guideBuffer by rememberSaveable(currentQuery, selectedKey) { mutableStateOf<String?>(null) }
+            val guideEditing = guideBuffer != null
+            var guideError by remember { mutableStateOf("") }
+            fun acceptGuide(text: String) {
+                if (original == null) {
+                    usageNote = text
+                    guideEdited = true
+                    touched = true
+                    guideBuffer = null
+                    return
+                }
+                if (currentQuery != original.english || spanish.trim() != original.spanish ||
+                    definition != original.definition || senseCategories != original.senseCategories) {
+                    guideError = "Save the card changes before saving a guide for this meaning."
+                    return
+                }
+                if (guideSaving) return
+                guideSaving = true
+                guideError = ""
+                scope.launch {
+                    try {
+                        if (model.saveUsageGuide(original, usageNote, text)) {
+                            usageNote = text
+                            guideEdited = true
+                            guideBuffer = null
+                            providers?.guide?.discardResult()
+                        } else guideError = "This guide changed elsewhere. Reopen the card and try again."
+                    } catch (_: SQLiteException) {
+                        guideError = "Could not save the guide. Try again."
+                    } finally {
+                        guideSaving = false
+                    }
+                }
+            }
             var guideTap by remember(id, currentQuery, selectedKey) { mutableStateOf(false) }
             var unsupportedHere by remember { mutableStateOf(false) }
             LaunchedEffect(guideTap, providerSense) {
@@ -593,7 +773,7 @@ internal fun CardEditor(
                     onClick = {
                         guideExpanded = !guideExpanded
                         guideTap = guideExpanded
-                        if (guideExpanded && usageNote.isBlank() && providers?.guide?.result == null) requestGuide()
+                        if (original == null && guideExpanded && usageNote.isBlank() && providers?.guide?.result == null) requestGuide()
                     }
                 ) {
                     Text(stringResource(R.string.ui_usage_guide))
@@ -601,21 +781,17 @@ internal fun CardEditor(
                     Icon(androidx.compose.ui.res.painterResource(if (guideExpanded) R.drawable.expand_less else R.drawable.expand_more), null)
                 }
                 if (guideExpanded) {
-                    val guideTerms = if (MeaningField.Synonyms.name in manualFields) {
-                        guideSynonyms(listOf(synonyms))
-                    } else {
-                        guideSynonyms(listOf(synonyms), selected?.synonymOptions.orEmpty(), providers?.synonyms?.result.orEmpty())
-                    }
+                    val guideTerms = guideSynonyms(listOf(synonyms), selected?.synonymOptions.orEmpty())
                     if (usageNote.isNotBlank() && !guideEditing) UsageGuideContent(usageNote, guideTerms)
                     if (!guideEditing && usageNote.isNotBlank() && providerSense != null &&
                         providers?.guide?.result == null && providers?.guide?.loading == false &&
                         !(usageNotes === NanoUsageNotes && NanoUsageNotes.unsupported)) {
-                        TextButton(onClick = { requestGuide(retry = true) }) { Text("Generate again") }
+                        TextButton(onClick = { requestGuide(retry = true) }) { Text("Regenerate guide") }
                     }
                     if (!guideEditing && providers != null && providers.guide.result != UsageNoteResult.Unavailable &&
                         (usageNote.isBlank() || providers.guide.loading || providers.guide.result != null)) {
                         UsageNoteOffer(providers.guide, { download -> requestGuide(retry = true, download = download) },
-                        enabled = !busy, synonyms = guideTerms,
+                        enabled = !busy, synonyms = guideTerms, showRegenerate = original != null,
                         onAddExample = { generated ->
                             if ((example.lines() + generatedExamples.lines()).none { it.trim().equals(generated, true) }) {
                                 touched = true
@@ -624,27 +800,70 @@ internal fun CardEditor(
                             }
                         })
                     }
-                    if (guideEditing) OutlinedTextField(
-                        draft.usageNote,
-                        { touched = true; usageNote = it; guideEdited = true },
-                        Modifier.fillMaxWidth(),
-                        enabled = !busy,
-                        label = { Text(stringResource(R.string.ui_guide_text)) }
-                    )
-                    TextButton(onClick = { focus.clearFocus(); guideEditing = !guideEditing }, enabled = !busy) {
-                        Text(stringResource(if (guideEditing) R.string.ui_done_editing_guide else R.string.ui_edit_guide))
+                    val proposedText = suggestedGuide?.forStorage()
+                    if (guideEditing) {
+                        OutlinedTextField(guideBuffer.orEmpty(), { guideBuffer = it }, Modifier.fillMaxWidth(),
+                            enabled = !busy, label = { Text(stringResource(R.string.ui_guide_text)) })
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { focus.clearFocus(); acceptGuide(guideBuffer.orEmpty()) }, enabled = !busy) {
+                                Text("Save guide")
+                            }
+                            TextButton(onClick = { guideBuffer = null; guideError = ""; focus.clearFocus() }, enabled = !busy) {
+                                Text("Cancel")
+                            }
+                        }
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (original != null && proposedText != null && providers.guide.loading == false) {
+                                Button(onClick = { acceptGuide(proposedText) }, enabled = !busy) { Text("Save guide") }
+                                TextButton(onClick = { providers.guide.discardResult(); guideError = "" }, enabled = !busy) {
+                                    Text("Discard proposed guide")
+                                }
+                            }
+                            TextButton(onClick = { focus.clearFocus(); guideBuffer = proposedText ?: usageNote }, enabled = !busy) {
+                                Text("Edit guide")
+                            }
+                        }
                     }
+                    if (guideError.isNotBlank()) Text(guideError, color = MaterialTheme.colorScheme.error)
                 }
             }
 
             Section {
-                TextButton(onClick = { focus.clearFocus(); details = true }) {
-                    Text(stringResource(R.string.ui_card_details))
-                    Spacer(Modifier.width(6.dp))
-                    Icon(androidx.compose.ui.res.painterResource(R.drawable.chevron_right), null)
+                Text("Examples", style = MaterialTheme.typography.titleSmall)
+                val request = if (original == null) providers?.guide else editExamples
+                val generated = (request?.result as? UsageNoteResult.Ready)?.note?.examples.orEmpty()
+                    .distinctBy(::senseText).take(3)
+                val options = generated.ifEmpty { selected?.examples.orEmpty() }.filter(String::isNotBlank).take(3)
+                ExampleOptions(options, example, enabled = !busy, onSelect = ::selectExample)
+                when {
+                    request?.loading == true -> Text("Generating examples…", style = MaterialTheme.typography.bodySmall)
+                    request?.result == UsageNoteResult.Unavailable ||
+                        (usageNotes === NanoUsageNotes && NanoUsageNotes.unsupported) ->
+                        Text("Gemini Nano is unavailable. You can enter an example manually.")
+                    request?.result == UsageNoteResult.Downloading -> Text("Gemini Nano is downloading.")
+                    request?.result == UsageNoteResult.Error -> Text("Could not generate examples. You can enter one manually.")
                 }
-                Text(detailSummary(listOf(example, generatedExamples).filter(String::isNotBlank).joinToString("\n"), synonyms), style = MaterialTheme.typography.bodySmall)
+                if ((original != null || !guideExpanded) && request?.result == UsageNoteResult.Downloadable) {
+                    TextButton(onClick = { requestExamples(download = true) }, enabled = !busy) {
+                        Text("Download model")
+                    }
+                } else if (spanish.isNotBlank() && currentQuery.isNotBlank() &&
+                    request?.result != UsageNoteResult.Downloadable && request?.result != UsageNoteResult.Unavailable &&
+                    !(usageNotes === NanoUsageNotes && NanoUsageNotes.unsupported)) {
+                    TextButton(onClick = { requestExamples() }, enabled = !busy && request?.loading != true) {
+                        Text(if (generated.isEmpty()) "Generate examples" else "Generate again")
+                    }
+                }
+                OutlinedTextField(example, { editValue(MeaningField.Example, it) }, Modifier.fillMaxWidth(),
+                    enabled = !busy, label = { Text(stringResource(R.string.ui_example)) })
+                if (example.isNotBlank()) {
+                    TextButton(onClick = { selectExample("") }, enabled = !busy) { Text("Remove example") }
+                }
+                WordClassFields()
             }
+            Section { TagFields() }
+            SourceFields()
             if (original != null && !fromStudy) {
                 OutlinedButton(onClick = {
                     if (draft == original) onAnotherSense(original) else confirm = true
@@ -664,133 +883,6 @@ internal fun CardEditor(
                 }
             }
         }
-    }
-    if (details) DetailPage("Card details", { details = false }) {
-        Text("${english.trim()} · $spanish", style = MaterialTheme.typography.titleMedium)
-        Section {
-            val dictionaryExamples = selected?.examples.orEmpty().filter(String::isNotBlank)
-            val examples = dictionaryExamples.ifEmpty { suggestedGuide?.examples.orEmpty() }.distinct()
-            if (examples.isNotEmpty()) {
-                SupportingSenseExample(examples, example, enabled = !busy,
-                onChoose = { choosingExample = true },
-                onUse = ::selectExample,
-                onRemove = { selectExample("") })
-                if (choosingExample && examples.size > 1) {
-                    ExamplePicker(examples, example, onClose = { choosingExample = false }, onSelect = ::selectExample)
-                }
-            }
-            OutlinedTextField(example, { editValue(MeaningField.Example, it) }, Modifier.fillMaxWidth(), enabled = !busy,
-            label = { Text(stringResource(R.string.ui_example)) }, supportingText = { Text(stringResource(R.string.ui_enter_one_example_per_line)) })
-
-            Text(stringResource(R.string.ui_word_class), style = MaterialTheme.typography.titleSmall)
-            if (editingCategory) {
-                OutlinedTextField(senseCategories, { editValue(MeaningField.Categories, it) }, Modifier.fillMaxWidth(),
-                enabled = !busy, label = { Text(stringResource(R.string.ui_word_classes)) })
-                TextButton(onClick = { editingCategory = false }) { Text(stringResource(R.string.ui_done)) }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val labels = commaSeparatedValues(senseCategories).map { categoryLabel(it.lowercase()) }
-                    Text(labels.joinToString(" · ").ifBlank { "Unspecified" }, Modifier.weight(1f))
-                    TextButton(onClick = { editingCategory = true }, enabled = !busy) { Text(stringResource(R.string.ui_edit_word_class)) }
-                }
-            }
-
-        }
-        Section {
-            val dictionarySynonyms = selected?.synonymOptions.orEmpty().filter(String::isNotBlank)
-            val synonymOptions = (dictionarySynonyms + providers?.synonyms?.result.orEmpty()).distinctBy(::senseText)
-            if (synonymOptions.isNotEmpty()) {
-                Text(stringResource(R.string.ui_synonyms), style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val terms = commaSeparatedValues(synonyms).map(::senseText)
-                    val visible = if (showAllSynonyms) synonymOptions else synonymOptions.take(6)
-                    visible.forEach { term ->
-                        val fromDictionary = term in dictionarySynonyms
-                        FilterChip(selected = senseText(term) in terms, enabled = !busy,
-                        onClick = { toggleSynonym(term, if (fromDictionary) selected?.source.orEmpty() else GEMINI_SYNONYMS) },
-                        label = { Text(term) })
-                    }
-                }
-                if (synonymOptions.any { it !in dictionarySynonyms }) {
-                    Text(stringResource(R.string.ui_synonyms_suggested_by_gemini_nano), style = MaterialTheme.typography.labelSmall)
-                }
-                if (synonymOptions.size > 6) {
-                    TextButton(onClick = { showAllSynonyms = !showAllSynonyms }) {
-                        Text(if (showAllSynonyms) "Fewer synonyms" else "More synonyms")
-                    }
-                }
-            }
-            if (providerSense != null && providers != null && providers.synonyms.result.isNullOrEmpty()) {
-                if (providers.synonyms.loading) Text(stringResource(R.string.ui_finding_synonyms))
-                else TextButton(onClick = { requestNano(SenseRequest.Synonyms, retry = true) }, enabled = !busy) {
-                    Text(stringResource(R.string.ui_suggest_synonyms_with_gemini))
-                }
-            }
-            Column {
-                OutlinedTextField(definition, { editValue(MeaningField.Definition, it) }, Modifier.fillMaxWidth(), enabled = !busy,
-                label = { Text(stringResource(R.string.ui_english_definition)) })
-                OutlinedTextField(synonyms, { editValue(MeaningField.Synonyms, it) }, Modifier.fillMaxWidth(), enabled = !busy,
-                label = { Text(stringResource(R.string.ui_synonyms_comma_separated)) })
-
-            }
-            Text(stringResource(R.string.ui_tags), style = MaterialTheme.typography.titleMedium)
-            if (tags.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    tags.forEach { label ->
-                        InputChip(selected = true, enabled = !busy,
-                        onClick = { touched = true; tags = ArrayList(tags - label) },
-                        label = { Text(label) }, trailingIcon = { Text("×") })
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(pending, { touched = true; pending = it }, Modifier.weight(1f), enabled = !busy,
-                label = { Text(stringResource(R.string.ui_new_tag)) }, singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { addPending(); focus.clearFocus() }))
-                TextButton(onClick = { addPending() }, enabled = pending.isNotBlank() && !busy) { Text(stringResource(R.string.ui_add)) }
-            }
-            val available = knownTags.filter { label -> tags.none { it.equals(label, ignoreCase = true) } }
-            if (available.isNotEmpty()) {
-                TagMenu("Choose existing tag", available, enabled = !busy) {
-                    touched = true
-                    tags = ArrayList(tags + it)
-                }
-            }
-
-        }
-        SavedUsageContent("", generatedExamples, onRemoveExample = { removed ->
-            touched = true
-            generatedExamples = generatedExamples.lines().filterNot { it == removed }.joinToString("\n")
-        })
-        val sources = combineSources(retainedSource, activeSource, translationSource, synonymSource, exampleSource, ipaSource,
-        *suggestions.map { it.source }.toTypedArray())
-        if (sources.isNotEmpty()) TextButton(onClick = { showSources = true }) { Text(stringResource(R.string.ui_sources_and_licences)) }
-        if (showSources && sources.isNotEmpty()) {
-            val uriHandler = LocalUriHandler.current
-            AlertDialog(onDismissRequest = { showSources = false }, title = { Text(stringResource(R.string.ui_sources_and_licences)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    sources.lineSequence().filter { it.isNotBlank() }.distinct().forEach { line ->
-                        if (line.startsWith("https://")) {
-                            TextButton(onClick = { runCatching { uriHandler.openUri(line) } }) {
-                                Text(when {
-                                    "creativecommons.org" in line -> "View licence"
-                                    "developers.google.com/ml-kit" in line -> "About translation"
-                                    else -> "View original entry"
-                                })
-                            }
-                        } else Text(sourceDisplay(line))
-                    }
-                    if (GOOGLE_TRANSLATION in sources) {
-                        Text("This app may contain translations powered by Google. Google disclaims all warranties related to the translations, " +
-                        "express or implied, including warranties of accuracy, reliability, merchantability, " +
-                        "fitness for a particular purpose and non-infringement.")
-                    }
-                }
-            }, confirmButton = { TextButton(onClick = { showSources = false }) { Text(stringResource(R.string.ui_close)) } })
-        }
-
     }
     proposed?.let { suggestion ->
         AlertDialog(onDismissRequest = { proposed = null },

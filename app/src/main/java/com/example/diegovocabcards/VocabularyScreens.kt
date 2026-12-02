@@ -46,21 +46,22 @@ internal fun Library(
     val scope = rememberCoroutineScope()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     var search by rememberSaveable { mutableStateOf("") }
-    var progress by rememberSaveable { mutableStateOf(false) }
+    var progress by rememberSaveable { mutableStateOf(true) }
     var filters by rememberSaveable { mutableStateOf(false) }
-    var order by rememberSaveable { mutableStateOf(LibraryOrder.Alphabetical) }
+    var order by rememberSaveable { mutableStateOf(LibraryOrder.Due) }
     var direction by rememberSaveable { mutableStateOf<Direction?>(null) }
     var status by rememberSaveable { mutableStateOf<String?>(null) }
     var language by rememberSaveable { mutableStateOf<String?>(null) }
-    val visible = remember(cards, schedules, search, filter, direction, status, order, language) {
-        organiseLibrary(cards, schedules, search, filter, direction, status, order, language)
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val visible = remember(cards, schedules, search, filter, direction, status, order, language, now) {
+        organiseLibrary(cards, schedules, search, filter, direction, status, order, language, now)
     }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     var lastHighlighted by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(highlighted, cards) {
         if (highlighted != null && highlighted != lastHighlighted && cards.any { it.id == highlighted }) {
             search = ""; direction = null; status = null; language = null
-            val index = organiseLibrary(cards, schedules, "", filter, null, null, order).indexOfFirst { it.card.id == highlighted }
+            val index = organiseLibrary(cards, schedules, "", filter, null, null, order, now = now).indexOfFirst { it.card.id == highlighted }
             if (index >= 0) list.scrollToItem(index)
             lastHighlighted = highlighted
         }
@@ -82,7 +83,7 @@ internal fun Library(
         ) {
             TagMenu(order.label, LibraryOrder.entries.map { it.label }) { choice -> order = LibraryOrder.entries.first { it.label == choice } }
             OutlinedButton(onClick = { focus.clearFocus(); filters = true }) { Text(if (active == 0) "Filters" else "Filters ($active)") }
-            TextButton(onClick = onAdd) { Text(stringResource(R.string.ui_add_card)) }
+            AddCardButton(onClick = onAdd)
         }
         if (model != null) CardPackActions(visible.map { it.card }, model::importCards) { packMessage = it }
     }
@@ -131,7 +132,6 @@ internal fun Library(
             }
         }
     }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(progress, schedules) {
         while (progress) {
             now = System.currentTimeMillis()

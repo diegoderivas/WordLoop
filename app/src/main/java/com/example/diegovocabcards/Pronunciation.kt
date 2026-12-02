@@ -35,17 +35,23 @@ private val ipaNotation = Regex("""/[^/]+/|\[[^\]]+\]""")
 private val britishIpaLabel = Regex("""\b(uk|britain|british|rp|received pronunciation)\b""")
 private val americanIpaLabel = Regex("""\b(us|usa|american|genam)\b""")
 
-internal fun preferredIpa(raw: String): String? = raw.split(" · ").mapNotNull { variant ->
+internal data class IpaVariant(val ipa: String, val region: String)
+
+internal fun ipaVariants(raw: String): List<IpaVariant> = raw.split(" · ").mapNotNull { variant ->
     val notation = ipaNotation.find(variant) ?: return@mapNotNull null
     val valid = ipaTranscription(notation.value) ?: return@mapNotNull null
-    val region = variant.substring(0, notation.range.first).lowercase(Locale.ROOT)
-    val priority = when {
+    val label = variant.substring(0, notation.range.first).trim()
+    IpaVariant("/${valid.drop(1).dropLast(1)}/", label)
+}.distinct().sortedBy { variant ->
+    val region = variant.region.lowercase(Locale.ROOT)
+    when {
         britishIpaLabel.containsMatchIn(region) -> 0
         americanIpaLabel.containsMatchIn(region) -> 1
         else -> 2
     }
-    priority to "/${valid.drop(1).dropLast(1)}/"
-}.minByOrNull { it.first }?.second
+}
+
+internal fun preferredIpa(raw: String): String? = ipaVariants(raw).firstOrNull()?.ipa
 
 internal const val VOICE_SAMPLE = "I'll see you tomorrow morning."
 internal const val MANUAL_IPA = "Transcripción manual"

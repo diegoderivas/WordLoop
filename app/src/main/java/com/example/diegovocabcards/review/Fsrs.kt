@@ -37,6 +37,15 @@ internal data class ReviewSettings(
 }
 
 internal object Fsrs {
+    private val recallEstimator by lazy { Scheduler.builder().enableFuzzing(false).build() }
+
+    fun estimatedRecall(memory: Memory, days: Int): Double {
+        val reviewed = Instant.ofEpochMilli(memory.reviewedAt)
+        val card = Card.builder().cardId(0).due(Instant.ofEpochMilli(memory.dueAt))
+            .lastReview(reviewed).stability(memory.stability).build()
+        return recallEstimator.getCardRetrievability(card, reviewed.plus(Duration.ofDays(days.toLong())))
+    }
+
     fun rate(previous: Memory?, rating: Rating, at: Long, settings: ReviewSettings = ReviewSettings()): Memory {
         val scheduler = Scheduler.builder()
             .desiredRetention(settings.retention / 100.0)

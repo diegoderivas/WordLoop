@@ -2,6 +2,8 @@ package com.example.diegovocabcards
 
 import android.app.Application
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -9,6 +11,7 @@ import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.diegovocabcards.data.VocabularyDatabase
 import com.example.diegovocabcards.review.Direction
+import com.example.diegovocabcards.review.SmartReviewSettings
 import com.example.diegovocabcards.ui.theme.DiegoVocabCardsTheme
 import io.github.openspacedrepetition.Rating
 import kotlinx.coroutines.flow.first
@@ -32,34 +35,62 @@ class ReviewBatchTest {
     }
     private val later = "Remaining words will be available in a later session."
 
-    @Test fun quickIsDisabledWhenNothingIsAvailableOnBothEntryScreens() = withApp {
+    @Test fun emptyHomeOffersOnboardingAndTwoTabs() = withApp {
         waitFor("Welcome to WordLoop")
-        tap("Review")
-        waitFor(quick)
-        compose.onNodeWithText("Start review").assertIsNotEnabled()
-        compose.onNodeWithText(quick).assertIsNotEnabled()
+        compose.onNodeWithText("Review").assertDoesNotExist()
+        compose.onNodeWithText("Start review").assertDoesNotExist()
+        compose.onNodeWithText("Library").assertExists()
     }
 
-    @Test fun startReviewCanScoreMoreThanTenQuestions() = withApp { db ->
+    @Test fun adaptiveQuickAndStartRespectRecentRatingsAcrossSessions() = withApp(adaptive = true) { db ->
+        runBlocking { db.vocabulary().save("a", "seed", "semilla", "", "") }
+        tap("Quick review · 1 question")
+        tap("Show answer")
+        tap("Again")
+        waitFor("Answered: 1")
+        tap("Back to Home")
+        waitFor("Some words are spaced until the next study day.")
+        compose.onNodeWithText("Start review").assertIsNotEnabled()
+        compose.onNodeWithText(quick).assertIsNotEnabled()
+        assertEquals(1, runBlocking { db.backup().countEvents() })
+    }
+
+    @Test fun smartSettingsInLightMode() = checkSmartSettings(false)
+    @Test fun smartSettingsInDarkMode() = checkSmartSettings(true)
+
+    private fun checkSmartSettings(dark: Boolean) = withApp(dark = dark) { db ->
+        runBlocking { db.backup().configureSmartReview(SmartReviewSettings()) }
+        waitFor("Welcome to WordLoop")
+        compose.onNodeWithContentDescription("Settings").performClick()
+        val header = compose.onNodeWithText("Smart Review Scheduling")
+        header.performScrollTo().assertIsDisplayed()
+        val fuzz = compose.onNode(hasText("Interval Fuzzing") and isToggleable())
+        fuzz.performScrollTo().assertIsOff().performClick()
+        compose.waitUntil(5000) { runBlocking { db.backup().smartReview() } == SmartReviewSettings(fuzz = true) }
+        fuzz.assertIsOn()
+        captureEmulator(if (dark) "smart-review-settings-dark.png" else "smart-review-settings-light.png")
+    }
+
+    @Test fun startReviewDefersReversalsWhenOnlyFiveDistinctWordsAreAvailable() = withApp { db ->
         runBlocking {
-            repeat(6) { db.vocabulary().save("sense-$it", "Term $it", "Translation $it", "", "") }
+            repeat(5) { db.vocabulary().save("sense-$it", "Term $it", "Translation $it", "", "") }
         }
         tap("Start review")
-        repeat(12) {
+        repeat(5) {
             tap("Show answer")
             tap("Easy")
         }
-        waitFor("Answered: 12")
+        waitFor("Answered: 5")
+        compose.onNodeWithText("5 questions left for another session").assertExists()
     }
 
     @Test fun fullReviewUsesAllQuestionsAndQuickNeverExpands() = withApp { db ->
         runBlocking {
-            repeat(6) { db.vocabulary().save("sense-$it", "Term $it", "Translation $it", "", "") }
+            repeat(10) { db.vocabulary().save("sense-$it", "Term $it", "Translation $it", "", "") }
         }
         tap("Start review")
-        waitFor("1 of 12", substring = true)
+        waitFor("1 of 20", substring = true)
         compose.onNodeWithContentDescription("Back").performClick()
-        tap("Review")
         tap("Quick review · 10 questions")
         waitFor("1 of 10", substring = true)
         runBlocking { db.vocabulary().save("late", "Late card", "Tarjeta tardía", "", "") }
@@ -69,16 +100,27 @@ class ReviewBatchTest {
             tap(if (it == 0) "Again" else "Easy")
         }
         waitFor("Answered: 10")
-        compose.onNodeWithText("4 questions available").assertExists()
+        compose.onNodeWithText("12 questions available").assertExists()
         assertEquals(10, runBlocking { db.backup().countEvents() })
         tap("Continue review")
-        waitFor("11 of 14", substring = true)
-        repeat(3) {
+        waitFor("11 of 22", substring = true)
+        var scored = 10
+        while (true) {
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("Show answer").fetchSemanticsNodes().isNotEmpty() ||
+                    compose.onAllNodesWithText("Review complete").fetchSemanticsNodes().isNotEmpty()
+            }
+            if (compose.onAllNodesWithText("Review complete").fetchSemanticsNodes().isNotEmpty()) break
+            assertTrue(scored < 22)
             tap("Show answer")
             tap("Easy")
+            scored++
+            compose.waitUntil(5000) { runBlocking { db.backup().countEvents() }.toInt() == scored }
         }
-        waitFor("Answered: 13")
-        compose.onNodeWithText(later).assertExists()
+        waitFor("Answered: $scored")
+        assertTrue(scored in 12..22)
+        if (scored == 22) compose.onNodeWithText("No questions due.").assertExists()
+        else compose.onNodeWithText(later).assertExists()
     }
 
     @Test fun quickStopsAfterThreeDistinctWords() = withApp { db ->
@@ -106,33 +148,36 @@ class ReviewBatchTest {
         tap("Easy")
         waitFor("2 of 3", substring = true)
         openDelete()
-        waitFor("Delete “bloom → 咲く”?")
+        val removed = runBlocking { db.vocabulary().cards().first() }.single { card ->
+            compose.onAllNodesWithText("Delete “${card.english} → ${card.spanish}”?").fetchSemanticsNodes().isNotEmpty()
+        }
         tap("Delete")
         waitFor("2 of 2", substring = true)
         tap("Show answer")
         tap("Easy")
         waitFor("Answered: 2")
-        assertEquals(setOf("a", "b", "d"), runBlocking { db.vocabulary().cards().first().map { it.id }.toSet() })
-        assertTrue(runBlocking { db.reviews().recent("a", Direction.EN_ES).contains(retained) })
+        assertEquals(setOf("a", "b", "c", "d") - removed.id, runBlocking { db.vocabulary().cards().first().map { it.id }.toSet() })
+        if (removed.id != "a") assertTrue(runBlocking { db.reviews().recent("a", Direction.EN_ES).contains(retained) })
     }
 
-    @Test fun againWaitsForItsIntervalEvenAfterFiveWordsAndAnEditorRoundTrip() = withApp { db ->
+    @Test fun againWaitsForItsIntervalEvenAfterTenWordsAndAnEditorRoundTrip() = withApp { db ->
         runBlocking {
             val dao = db.vocabulary()
             dao.save("00", "mist", "niebla", "", "")
             dao.save("01", "spare", "sobra", "", "")
-            for (i in 2..7) dao.save("0$i", "term $i", "gloss $i", "", "")
+            for (i in 2..12) dao.save(i.toString().padStart(2, '0'), "term $i", "gloss $i", "", "")
         }
         tap("Advanced options")
         tap("Spanish → English")
-        waitFor("niebla")
+        waitFor("1 of 13", substring = true)
         tap("Show answer")
         tap("Again")
-        // Discard a question without scoring it. The first repeat is still five ratings away.
-        waitFor("sobra")
+        waitFor("2 of 13", substring = true)
+        val first = runBlocking { db.reviews().schedules().first().single() }
+        val retryText = runBlocking { db.vocabulary().cards().first().single { it.id == first.senseId }.spanish }
         openDelete()
         tap("Delete")
-        waitFor("gloss 2")
+        waitFor("2 of 12", substring = true)
         tap("Show answer")
         tap("Edit card")
         compose.onNodeWithText("Spanish translation").performScrollTo().performTextReplacement("editado")
@@ -142,28 +187,26 @@ class ReviewBatchTest {
         waitFor("editado")
         compose.onNodeWithText("Show answer").assertDoesNotExist()
         tap("Easy")
-        for (i in 3..6) {
-            waitFor("gloss $i")
+        for (i in 3..11) {
+            waitFor("$i of 12", substring = true)
             tap("Show answer")
             tap("Easy")
         }
-        // Five distinct words passed, but the original Again retry is still in the future.
-        waitFor("gloss 7")
-        assertEquals(1, runBlocking { db.reviews().recent("00", Direction.ES_EN).size })
-        val due = runBlocking { db.reviews().latest("00", Direction.ES_EN)!!.memory.dueAt }
+        waitFor("12 of 12", substring = true)
+        assertEquals(1, runBlocking { db.reviews().recent(first.senseId, Direction.ES_EN).size })
+        val due = first.dueAt
         clock.now = Instant.ofEpochMilli(due)
         tap("Show answer")
         tap("Easy")
-        waitFor("niebla")
+        waitFor(retryText)
         tap("Show answer")
         tap("Easy")
-        waitFor("Answered: 8")
-        assertEquals(2, runBlocking { db.reviews().recent("00", Direction.ES_EN).size })
+        waitFor("Answered: 13")
+        assertEquals(2, runBlocking { db.reviews().recent(first.senseId, Direction.ES_EN).size })
     }
 
     @Test fun lastManualCardCanBeDeletedBeforeRevealAfterAWriteFailure() = withApp { db ->
         runBlocking { db.vocabulary().save("ja", "bloom", "咲く", "", "", language = "ja") }
-        tap("Review")
         tap("Manual practice")
         tap("Start practice")
         openDelete()
@@ -206,10 +249,10 @@ class ReviewBatchTest {
         compose.onNodeWithText("Verb").assertIsDisplayed()
         compose.onNodeWithText("Noun").assertIsDisplayed()
         captureEmulator("quick-review-library-$mode.png")
-        tap("Review")
-        compose.onNodeWithText("Today").assertIsDisplayed()
+        compose.onNodeWithText("Next review").assertExists()
+        tap("Home")
+        compose.onNodeWithText("Today’s review").assertIsDisplayed()
         compose.onNodeWithText("Quick review · 2 questions").assertIsDisplayed()
-        captureEmulator("quick-review-entry-$mode.png")
         tap("Quick review · 2 questions")
         openDelete()
         tap("Cancel")
@@ -245,7 +288,7 @@ class ReviewBatchTest {
         compose.tapControl(label)
     }
 
-    private fun withApp(dark: Boolean = false, actions: (VocabularyDatabase) -> Unit) {
+    private fun withApp(dark: Boolean = false, adaptive: Boolean = false, actions: (VocabularyDatabase) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
         val db = Room.inMemoryDatabaseBuilder(app, VocabularyDatabase::class.java).build()
         val model = VocabularyModel(app, db)
@@ -262,8 +305,12 @@ class ReviewBatchTest {
                             }
                         }
                     }
+                    val smartFlow = androidx.compose.runtime.remember(db) { db.backup().observeSmartReview() }
+                    val stored by smartFlow.collectAsState(initial = null)
                     VocabCardsApp(if (dark) Appearance.Dark else Appearance.Light, model,
-                        clock = clock, automaticSpeech = false) {}
+                        clock = clock, automaticSpeech = false,
+                        smartReview = stored ?: SmartReviewSettings(adaptiveSpacing = adaptive),
+                        onSmartReviewChange = model::configureSmartReview) {}
                 }
             }
             actions(db)

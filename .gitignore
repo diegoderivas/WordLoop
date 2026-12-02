@@ -43,4 +43,8 @@ local.properties
 .env.*
 keystore.properties
 signing.properties
+google-services.json
+credentials.json
+service-account*.json
+*.wlp
 *.log

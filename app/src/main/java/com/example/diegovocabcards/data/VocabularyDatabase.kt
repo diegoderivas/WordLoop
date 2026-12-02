@@ -3,6 +3,7 @@ package com.example.diegovocabcards.data
 import android.content.Context
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
+import com.example.diegovocabcards.review.SmartReviewSettings
 import java.util.Locale
 
 @Entity(indices = [Index(value = ["english"], unique = true)])
@@ -71,6 +72,12 @@ internal abstract class VocabularyDao {
     abstract suspend fun saveMissingGuide(id: String, english: String, spanish: String,
         definition: String, category: String, example: String, generatedExamples: String, note: String): Int
 
+    @Query("""UPDATE Sense SET usageNote = :note WHERE id = :id AND usageNote = :expected
+        AND entryId = (SELECT entryId FROM Entry WHERE english = :english)
+        AND spanish = :translation AND definition = :definition AND senseCategories = :category""")
+    abstract suspend fun replaceGuide(id: String, english: String, translation: String, definition: String,
+        category: String, expected: String, note: String): Int
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     protected abstract suspend fun insertEntry(entry: Entry): Long
 
@@ -122,8 +129,8 @@ internal abstract class VocabularyDao {
 @DeleteColumn(tableName = "Entry", columnName = "entryCategories")
 internal class RemoveEntryCategories : androidx.room.migration.AutoMigrationSpec
 
-@Database(entities = [Entry::class, Sense::class, CardTag::class, ReviewEvent::class, LibrarySettings::class],
-    version = 8, autoMigrations = [AutoMigration(from = 7, to = 8), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
+@Database(entities = [Entry::class, Sense::class, CardTag::class, ReviewEvent::class, LibrarySettings::class, SmartReviewSettings::class],
+    version = 9, autoMigrations = [AutoMigration(from = 8, to = 9), AutoMigration(from = 7, to = 8), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6),
         AutoMigration(from = 6, to = 7, spec = RemoveEntryCategories::class)])
 internal abstract class VocabularyDatabase : RoomDatabase() {

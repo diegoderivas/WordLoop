@@ -17,11 +17,14 @@ class NavigationTest {
 
     @Test fun openSectionsAndRestoreSettings() {
         compose.onNode(hasText("Library") and hasClickAction()).performClick().assertIsSelected()
+        compose.onNodeWithText("Progress").assertIsSelected()
+        compose.onNodeWithText("Next review").assertExists()
         pressBack()
         compose.onNode(hasText("Home") and hasClickAction()).assertIsSelected()
         compose.onNodeWithText("Add card").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNode(hasText("Review") and hasClickAction()).performClick().assertIsSelected()
+        compose.onNode(hasText("Review") and hasClickAction()).assertDoesNotExist()
+        compose.onNode(hasText("Home") and hasClickAction()).performClick().assertIsSelected()
         compose.onNodeWithContentDescription("Settings").performClick()
         compose.onNodeWithText("Dark").performScrollTo().performClick()
         compose.activityRule.scenario.recreate()

@@ -86,7 +86,7 @@ internal object Wiktionary {
                     val labels = variant.labels.filterNot { senseText(it) in categories }.distinct()
                     (labels + variant.text).joinToString(" ")
                 }.distinct().joinToString(" · ")
-            val sound = preferredIpa(ipa)?.let { DictionaryPronunciation(it, source) }
+            val sound = ipa.takeIf(String::isNotBlank)?.let { DictionaryPronunciation(it, source) }
             results += senses.mapIndexed { index, sense ->
                 val attribution = if (index in fromSupplement) "$source\n\n${supplement!!.source}" else source
                 sense.copy(spanish = spanish[index].orEmpty(), source = attribution, pronunciation = sound)

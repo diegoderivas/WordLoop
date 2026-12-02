@@ -95,7 +95,7 @@ internal fun interface UsageNoteGenerator {
     ): UsageNoteResult
 }
 
-internal fun usageNotePrompt(term: String, sense: Suggestion): String = buildString {
+internal fun usageNotePrompt(term: String, sense: Suggestion, avoidExamples: List<String> = emptyList()): String = buildString {
     appendLine("Write a short learner's guide for the single English sense below. Write EVERY field in clear English, even if the input contains a non-English translation.")
     appendLine("Use these labels, one field per line. No introduction or placeholders.")
     appendLine("MEANING: 2–3 complete sentences. Explain what the expression communicates here. Where relevant, explain the feeling, implication, or tone.")
@@ -103,7 +103,7 @@ internal fun usageNotePrompt(term: String, sense: Suggestion): String = buildStr
     appendLine("HOW TO USE IT: Give natural collocations or phrases and explain when they fit. Avoid generic grammar rules.")
     appendLine("NUANCE: Optional. Describe a specific tone, implication, or register.")
     appendLine("SIMILAR WORDS: Optional. Contrast one close word only if it helps.")
-    appendLine("EXAMPLE 1:, EXAMPLE 2:, EXAMPLE 3: One complete natural English sentence per line using the expression or an inflected form in this sense. Use different situations.")
+    appendLine("EXAMPLE 1:, EXAMPLE 2:, EXAMPLE 3: One complete natural English sentence per line using the expression or an inflected form in this sense. Use different situations and keep each sentence concise.")
     appendLine("Skip any optional label or example you cannot support.")
     appendLine()
     appendLine("## Selected dictionary sense")
@@ -113,6 +113,7 @@ internal fun usageNotePrompt(term: String, sense: Suggestion): String = buildStr
     sense.usage.takeIf(String::isNotBlank)?.let { appendLine("Usage label: ${it.oneLine().take(120)}") }
     sense.spanish.firstOrNull()?.let { appendLine("${languageName(sense.language)} gloss (context): ${it.oneLine().take(120)}") }
     sense.examples.take(2).forEach { appendLine("Dictionary example: ${it.oneLine().take(220)}") }
+    avoidExamples.take(3).forEach { appendLine("Earlier example to avoid: ${it.oneLine().take(220)}") }
 }
 
 private fun String.oneLine(): String = replace(Regex("\\s+"), " ").trim()

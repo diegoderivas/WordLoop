@@ -11,6 +11,7 @@ import androidx.room.withTransaction
 import com.example.diegovocabcards.data.LibrarySettings
 import com.example.diegovocabcards.data.Card
 import com.example.diegovocabcards.data.VocabularyDatabase
+import com.example.diegovocabcards.review.SmartReviewSettings
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import java.util.UUID
@@ -30,6 +31,13 @@ internal class VocabularyModel(app: Application, private val database: Vocabular
             }
         }
     }
+    fun configureSmartReview(change: (SmartReviewSettings) -> SmartReviewSettings) {
+        viewModelScope.launch {
+            database.withTransaction {
+                backup.configureSmartReview(change(backup.smartReview() ?: SmartReviewSettings.NewInstallation))
+            }
+        }
+    }
     val reviews = database.reviews()
 
     val guideScope get() = viewModelScope
@@ -44,6 +52,9 @@ internal class VocabularyModel(app: Application, private val database: Vocabular
     suspend fun saveMissingGuide(card: Card, note: UsageNote): Boolean =
         dao.saveMissingGuide(card.id, card.english, card.spanish, card.definition, card.senseCategories,
             card.example, card.generatedExamples, note.forStorage()) == 1
+
+    suspend fun saveUsageGuide(card: Card, expected: String, note: String): Boolean =
+        dao.replaceGuide(card.id, card.english, card.spanish, card.definition, card.senseCategories, expected, note) == 1
 
     suspend fun importCards(incoming: List<Card>): Int = database.withTransaction {
         fun Card.meaningKey() = listOf(senseText(english), language, senseText(spanish), senseText(definition))

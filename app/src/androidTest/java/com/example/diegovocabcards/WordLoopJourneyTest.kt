@@ -47,7 +47,7 @@ class WordLoopJourneyTest {
             compose.onNodeWithText("Search English or translation").performTextInput("bloom")
             compose.onNodeWithText("咲く").assertExists()
             compose.onNodeWithText("florecer").assertExists()
-            tap("Review")
+            tap("Home")
             repeat(4) { index ->
                 tap("Start review")
                 tap("Show answer")
@@ -114,6 +114,8 @@ class WordLoopJourneyTest {
     private fun journey(dark: Boolean) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
         val mode = if (dark) "dark" else "light"
+        val nounId = "00000000-0000-0000-0000-000000000000"
+        val verbId = "00000000-0000-0000-0000-000000000001"
         val db = Room.inMemoryDatabaseBuilder(app, VocabularyDatabase::class.java).build()
         val model = VocabularyModel(app, db)
         val bloom = Suggestion("To produce flowers.", "verb", "Dictionary fixture", listOf("florecer"),
@@ -129,9 +131,9 @@ class WordLoopJourneyTest {
             assertEquals("WordLoop", app.packageManager.getApplicationLabel(app.applicationInfo).toString())
             runBlocking {
                 val dao = db.vocabulary()
-                dao.save("1", "fire", "fuego", "", "core", senseCategories = "noun")
-                dao.save("2", "fire", "despedir", "", "core", senseCategories = "verb")
-                db.reviews().rate("1", Direction.EN_ES, 0, Rating.GOOD, System.currentTimeMillis())
+                dao.save(nounId, "fire", "fuego", "", "core", senseCategories = "noun")
+                dao.save(verbId, "fire", "despedir", "", "core", senseCategories = "verb")
+                db.reviews().rate(nounId, Direction.EN_ES, 0, Rating.GOOD, System.currentTimeMillis())
             }
             compose.setContent {
                 if (running.value) DiegoVocabCardsTheme(darkTheme = dark) {
@@ -151,6 +153,9 @@ class WordLoopJourneyTest {
             }
             waitFor("Start review")
             shot("home")
+            tap("Library")
+            waitFor("Add card")
+            shot("shared-add-button-library")
             tap("Add card")
             compose.onNodeWithText("English word or phrase").performTextInput("bloom")
             waitFor(bloom.definition)
@@ -159,13 +164,16 @@ class WordLoopJourneyTest {
             compose.onNodeWithText("Spanish translation").assertTextContains("florecer")
             shot("editor")
             tap("Usage guide")
+            waitFor(UNSUPPORTED_GUIDE)
+            tap("OK")
             tap("Edit guide")
             compose.onNodeWithText("Guide text").performScrollTo().performTextInput("Use bloom when a plant produces flowers.")
-            tap("Card details")
-            compose.onNodeWithText("Example").assertTextContains(bloom.examples.first())
-            shot("card-details")
-            tap("Done")
+            compose.onNodeWithText("Example").performScrollTo().assertTextContains(bloom.examples.first())
             compose.onNodeWithText("Guide text").assertTextContains("Use bloom when a plant produces flowers.")
+            tap("Save guide")
+            tap("Usage guide")
+            compose.onNodeWithText("Tags").performScrollTo().assertIsDisplayed()
+            shot("editor-inline-details")
             compose.onNodeWithText("Spanish translation").performScrollTo().performTouchInput { click() }
             shot("editor-keyboard")
             tap("Save and add another")
@@ -195,18 +203,20 @@ class WordLoopJourneyTest {
             tap("Done")
             compose.onNodeWithText("fuego").assertExists()
             compose.onNodeWithText("despedir").assertDoesNotExist()
-            tap("Review")
+            tap("Home")
             tap("Advanced options")
             tap("Spanish → English")
             waitFor("Show answer")
-            waitFor("fuego")
+            val current = runBlocking { db.vocabulary().cards().first() }.single { card ->
+                compose.onAllNodesWithText(card.spanish).fetchSemanticsNodes().isNotEmpty()
+            }
             shot("review-front")
-            compose.onNodeWithText("fire").assertDoesNotExist()
+            compose.onNodeWithText(current.english).assertDoesNotExist()
             tap("Show answer")
-            waitFor("fire")
+            waitFor(current.english)
             shot("review-answer")
             tap("Good")
-            compose.waitUntil(5000) { runBlocking { db.reviews().latest("1", Direction.ES_EN) != null } }
+            compose.waitUntil(5000) { runBlocking { db.reviews().latest(current.id, Direction.ES_EN) != null } }
             compose.onNodeWithContentDescription("Back").performClick()
             tap("Home")
             compose.onNodeWithContentDescription("Settings").performClick()
